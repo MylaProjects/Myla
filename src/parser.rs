@@ -54,7 +54,23 @@ pub fn tokenize<'a>(contents: &'a str) -> Vec<&'a str> {
             idx += 2;
         } else if matches!(
             ch,
-            '(' | ')' | '{' | '}' | '[' | ']' | ',' | '.' | ';' | '=' | '<' | '>' | '+' | '-' | '*' | '/' | '!'
+            '(' | ')'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | ','
+                | '.'
+                | ':'
+                | ';'
+                | '='
+                | '<'
+                | '>'
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '!'
         ) {
             if let Some(s) = start.take() {
                 tokens.push(&contents[s..idx]);
