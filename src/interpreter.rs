@@ -322,7 +322,6 @@ fn eval_expr<'a>(
 
 fn eval_bool<'a>(
     cond: &'a [&'a str],
-
 variables: &mut HashMap<&'a str, Value<'a>>,
 functions: &mut HashMap<&'a str, FunctionDef<'a>>,
 ) -> bool {
@@ -462,6 +461,27 @@ items.push(new_val);
 }
 return None;
 }
+// Compound assignment: total += i;, x -= 2;, x *= 3;, x /= 4;, msg += "!";
+if stmt.len() >= 3 && matches!(stmt[1], "+=" | "-=" | "*=" | "/=") {
+let op = stmt[1];
+let rhs = eval_expr(&stmt[2..], variables, functions);
+if let Some(current) = variables.get_mut(first) {
+if let (Some(l_num), Some(r_num)) = (current.as_number(), rhs.as_number()) {
+let next = match op {
+"+=" => l_num + r_num,
+"-=" => l_num - r_num,
+"*=" => l_num * r_num,
+"/=" => l_num / r_num,
+_ => l_num,
+};
+*current = Value::Number(next);
+} else if op == "+=" {
+let combined = format!("{}{}", current, rhs);
+*current = Value::Text(Cow::Owned(combined));
+}
+}
+return None;
+}
 // Variable reassignment: x = x + 1;
 if stmt.len() >= 3 && stmt[1] == "=" {
 let value = eval_expr(&stmt[2..], variables, functions);
@@ -583,15 +603,9 @@ start = i;
 } else if tokens[i] == "{" {
 let close_idx = brace_pairs[&i];
 let header = &tokens[start..i];
-// If { follows = (like let user = { ... };) and is NOT an arrow function (=>),
-// skip past } so ; handles it as an object literal expression!
-// Replace `let is_object_literal = ...` inside `interpret` with:
-let is_object_literal = header.first() != Some(&"for")
-    && header.first() != Some(&"while")
-    && header.first() != Some(&"if")
-    && header.contains(&"=")
-    && header.last() != Some(&"=>");
-
+let is_object_literal = !matches!(header.first(), Some(&"for" | &"while" | &"if"))
+&& header.contains(&"=")
+&& header.last() != Some(&"=>");
 if is_object_literal {
 i = close_idx + 1;
 } else {

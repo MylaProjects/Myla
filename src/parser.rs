@@ -44,7 +44,7 @@ pub fn tokenize<'a>(contents: &'a str) -> Vec<&'a str> {
         } else if idx + 1 < bytes.len()
             && matches!(
                 &contents[idx..idx + 2],
-                "==" | "!=" | "<=" | ">=" | "=>" | "++" | "--"
+                "==" | "!=" | "<=" | ">=" | "=>" | "++" | "--" | "+=" | "-=" | "*=" | "/="
             )
         {
             if let Some(s) = start.take() {
