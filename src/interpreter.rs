@@ -1,34 +1,75 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 
 use crate::parser::find_matched_braces;
 
 #[derive(Clone, Debug)]
 pub enum Value<'a> {
-    Scalar(Cow<'a, str>),
+    Number(f64),
+    Bool(bool),
+    Text(Cow<'a, str>),
     Array(Vec<Value<'a>>),
 }
-impl<'a> Value<'a> {
-    pub fn as_str(&self) -> Cow<'a, str> {
+
+impl<'a> fmt::Display for Value<'a> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Value::Scalar(s) => s.clone(),
+            Value::Number(n) => {
+                if n.fract() == 0.0 {
+                    write!(f, "{}", *n as i64)
+                } else {
+                    write!(f, "{}", n)
+                }
+            }
+            Value::Bool(b) => write!(f, "{}", b),
+            Value::Text(s) => write!(f, "{}", s),
             Value::Array(items) => {
-                let inner: Vec<String> = items.iter().map(|v| v.as_str().into_owned()).collect();
-                Cow::Owned(format!("[{}]", inner.join(", ")))
+                write!(f, "[")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", item)?;
+                }
+                write!(f, "]")
             }
         }
     }
 }
+
+impl<'a> Value<'a> {
+    fn as_number(&self) -> Option<f64> {
+        match self {
+            Value::Number(n) => Some(*n),
+            Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+            Value::Text(s) => s.parse::<f64>().ok(),
+            Value::Array(_) => None,
+        }
+    }
+
+    fn is_truthy(&self) -> bool {
+        match self {
+            Value::Bool(b) => *b,
+            Value::Number(n) => *n != 0.0 && !n.is_nan(),
+            Value::Text(s) => !s.is_empty() && s != "false" && s != "0",
+            Value::Array(items) => !items.is_empty(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct FunctionDef<'a> {
     pub params: &'a [&'a str],
     pub body: &'a [&'a str],
 }
+
 fn split_by_top_level_comma<'a>(slice: &'a [&'a str]) -> Vec<&'a [&'a str]> {
     let mut parts = Vec::new();
     let mut depth_paren = 0;
     let mut depth_bracket = 0;
     let mut start = 0;
+
     for (i, &tok) in slice.iter().enumerate() {
         match tok {
             "(" => depth_paren += 1,
@@ -49,6 +90,7 @@ fn split_by_top_level_comma<'a>(slice: &'a [&'a str]) -> Vec<&'a [&'a str]> {
     }
     parts
 }
+
 fn extract_delimited_slice<'a>(
     slice: &'a [&'a str],
     open_tok: &str,
@@ -73,13 +115,7 @@ fn extract_delimited_slice<'a>(
     }
     &[]
 }
-fn resolve_atom<'a>(token: &'a str, variables: &HashMap<&'a str, Value<'a>>) -> Value<'a> {
-    if let Some(val) = variables.get(token) {
-        val.clone()
-    } else {
-        Value::Scalar(Cow::Borrowed(token.trim_matches('"')))
-    }
-}
+
 fn is_wrapped_in_parens(expr: &[&str]) -> bool {
     if expr.len() < 2 || expr.first() != Some(&"(") || expr.last() != Some(&")") {
         return false;
@@ -90,8 +126,6 @@ fn is_wrapped_in_parens(expr: &[&str]) -> bool {
             depth += 1;
         } else if tok == ")" {
             depth -= 1;
-            // If the opening '(' closes before the very last token (e.g. `(1 + 2) + (3 + 4)`),
-            // the whole expression is NOT wrapped in a single pair of outer parentheses.
             if depth == 0 && i < expr.len() - 1 {
                 return false;
             }
@@ -103,7 +137,6 @@ fn is_wrapped_in_parens(expr: &[&str]) -> bool {
 fn find_top_level_op(expr: &[&str], ops: &[&str]) -> Option<usize> {
     let mut depth_paren = 0;
     let mut depth_bracket = 0;
-    // Scan right-to-left so left-associative operations (like `10 - 3 - 2`) evaluate `(10 - 3) - 2`
     for i in (0..expr.len()).rev() {
         match expr[i] {
             ")" => depth_paren += 1,
@@ -119,44 +152,59 @@ fn find_top_level_op(expr: &[&str], ops: &[&str]) -> Option<usize> {
     None
 }
 
+fn resolve_atom<'a>(token: &'a str, variables: &HashMap<&'a str, Value<'a>>) -> Value<'a> {
+    if let Some(val) = variables.get(token) {
+        return val.clone();
+    }
+    if token == "true" {
+        return Value::Bool(true);
+    }
+    if token == "false" {
+        return Value::Bool(false);
+    }
+    if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
+        return Value::Text(Cow::Borrowed(&token[1..token.len() - 1]));
+    }
+    if let Ok(num) = token.parse::<f64>() {
+        return Value::Number(num);
+    }
+    Value::Text(Cow::Borrowed(token))
+}
+
 fn eval_expr<'a>(
     expr: &'a [&'a str],
     variables: &mut HashMap<&'a str, Value<'a>>,
     functions: &mut HashMap<&'a str, FunctionDef<'a>>,
 ) -> Value<'a> {
     if expr.is_empty() {
-        return Value::Scalar(Cow::Borrowed(""));
+        return Value::Text(Cow::Borrowed(""));
     }
 
-    // 1. Unwrap outer parentheses like `(a + b)` in `return(a + b);`
+    // 1. Unwrap outer parentheses like `(a + b)`
     if is_wrapped_in_parens(expr) {
         return eval_expr(&expr[1..expr.len() - 1], variables, functions);
     }
 
-    // 2. Binary operations with proper operator precedence (`+`/`-` before `*`/`/`)
+    // 2. Binary arithmetic / string concatenation with operator precedence
     if let Some(op_idx) = find_top_level_op(expr, &["+", "-"])
         .or_else(|| find_top_level_op(expr, &["*", "/"]))
     {
         if op_idx > 0 && op_idx + 1 < expr.len() {
-            let left = eval_expr(&expr[..op_idx], variables, functions).as_str();
+            let left = eval_expr(&expr[..op_idx], variables, functions);
             let op = expr[op_idx];
-            let right = eval_expr(&expr[op_idx + 1..], variables, functions).as_str();
+            let right = eval_expr(&expr[op_idx + 1..], variables, functions);
 
-            if let (Ok(l_num), Ok(r_num)) = (left.parse::<f64>(), right.parse::<f64>()) {
+            if let (Some(l_num), Some(r_num)) = (left.as_number(), right.as_number()) {
                 let res = match op {
                     "+" => l_num + r_num,
                     "-" => l_num - r_num,
                     "*" => l_num * r_num,
                     "/" => l_num / r_num,
-                    _ => return Value::Scalar(Cow::Owned(format!("{}{}{}", left, op, right))),
+                    _ => 0.0,
                 };
-                return if res.fract() == 0.0 {
-                    Value::Scalar(Cow::Owned((res as i64).to_string()))
-                } else {
-                    Value::Scalar(Cow::Owned(res.to_string()))
-                };
+                return Value::Number(res);
             } else if op == "+" {
-                return Value::Scalar(Cow::Owned(format!("{}{}", left, right)));
+                return Value::Text(Cow::Owned(format!("{}{}", left, right)));
             }
         }
     }
@@ -174,7 +222,7 @@ fn eval_expr<'a>(
     // 4. Array length property: `arr.length`
     if expr.len() == 3 && expr[1] == "." && expr[2] == "length" {
         if let Some(Value::Array(items)) = variables.get(expr[0]) {
-            return Value::Scalar(Cow::Owned(items.len().to_string()));
+            return Value::Number(items.len() as f64);
         }
     }
 
@@ -182,12 +230,15 @@ fn eval_expr<'a>(
     if expr.len() >= 4 && expr[1] == "[" && expr.last() == Some(&"]") {
         let idx_slice = &expr[2..expr.len() - 1];
         let idx_val = eval_expr(idx_slice, variables, functions);
-        if let Ok(index) = idx_val.as_str().parse::<usize>() {
-            if let Some(Value::Array(items)) = variables.get(expr[0]) {
-                return items
-                    .get(index)
-                    .cloned()
-                    .unwrap_or(Value::Scalar(Cow::Borrowed("undefined")));
+        if let Some(n) = idx_val.as_number() {
+            if n >= 0.0 {
+                let index = n as usize;
+                if let Some(Value::Array(items)) = variables.get(expr[0]) {
+                    return items
+                        .get(index)
+                        .cloned()
+                        .unwrap_or(Value::Text(Cow::Borrowed("undefined")));
+                }
             }
         }
     }
@@ -202,10 +253,10 @@ fn eval_expr<'a>(
         ) {
             return ret_val;
         }
-        return Value::Scalar(Cow::Borrowed("undefined"));
+        return Value::Text(Cow::Borrowed("undefined"));
     }
 
-    // 7. Single atom
+    // 7. Single atom (Number, Bool, String, or Variable)
     if expr.len() == 1 {
         return resolve_atom(expr[0], variables);
     }
@@ -222,15 +273,6 @@ fn eval_bool<'a>(
         return false;
     }
 
-    if cond.len() == 1 {
-        let val = resolve_atom(cond[0], variables).as_str();
-        return match val.as_ref() {
-            "true" => true,
-            "false" | "0" | "" => false,
-            _ => true,
-        };
-    }
-
     if cond.len() == 2 && cond[0] == "!" {
         return !eval_bool(&cond[1..], variables, functions);
     }
@@ -239,11 +281,11 @@ fn eval_bool<'a>(
         .iter()
         .position(|&t| matches!(t, "==" | "!=" | "<" | ">" | "<=" | ">="))
     {
-        let left = eval_expr(&cond[..op_idx], variables, functions).as_str();
+        let left = eval_expr(&cond[..op_idx], variables, functions);
         let op = cond[op_idx];
-        let right = eval_expr(&cond[op_idx + 1..], variables, functions).as_str();
+        let right = eval_expr(&cond[op_idx + 1..], variables, functions);
 
-        if let (Ok(l_num), Ok(r_num)) = (left.parse::<f64>(), right.parse::<f64>()) {
+        if let (Some(l_num), Some(r_num)) = (left.as_number(), right.as_number()) {
             return match op {
                 "==" => l_num == r_num,
                 "!=" => l_num != r_num,
@@ -254,16 +296,19 @@ fn eval_bool<'a>(
                 _ => false,
             };
         } else {
+            let l_str = left.to_string();
+            let r_str = right.to_string();
             return match op {
-                "==" => left == right,
-                "!=" => left != right,
+                "==" => l_str == r_str,
+                "!=" => l_str != r_str,
                 _ => false,
             };
         }
     }
 
-    false
+    eval_expr(cond, variables, functions).is_truthy()
 }
+
 fn call_function<'a>(
     func_name: &'a str,
     raw_args_slice: &'a [&'a str],
@@ -281,95 +326,99 @@ fn call_function<'a>(
     }
 
     let inner_braces = find_matched_braces(func.body).unwrap();
-    let return_val = interpret(func.body, &inner_braces, variables, functions);
 
-    for (param, old_val) in previous_bindings {
-        match old_val {
-            Some(v) => {
-                variables.insert(param, v);
-            }
-            None => {
-                variables.remove(param);
-            }
-        }
-    }
-
-    return_val
+let return_val = interpret(func.body, &inner_braces, variables, functions);
+for (param, old_val) in previous_bindings {
+match old_val {
+Some(v) => {
+variables.insert(param, v);
+}
+None => {
+variables.remove(param);
+}
+}
+}
+return_val
 }
 fn execute_statement<'a>(
-    stmt: &'a [&'a str],
-    variables: &mut HashMap<&'a str, Value<'a>>,
-    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+stmt: &'a [&'a str],
+variables: &mut HashMap<&'a str, Value<'a>>,
+functions: &mut HashMap<&'a str, FunctionDef<'a>>,
 ) -> Option<Value<'a>> {
-    if stmt.is_empty() {
-        return None;
-    }
-
-    match stmt[0] {
-        "return" => {
-            return Some(eval_expr(&stmt[1..], variables, functions));
-        }
-        "let" | "const" => {
-            if stmt.len() >= 4 && stmt[2] == "=" {
-                let name = stmt[1];
-                let value = eval_expr(&stmt[3..], variables, functions);
-                variables.insert(name, value);
-            }
-        }
-        "print" => {
-            let inside = extract_delimited_slice(stmt, "(", ")");
-            let arg_slices = split_by_top_level_comma(inside);
-            for (idx, arg_slice) in arg_slices.iter().enumerate() {
-                if idx > 0 {
-                    print!(" ");
-                }
-                let val = eval_expr(arg_slice, variables, functions);
-                print!("{}", val.as_str());
-            }
-            println!();
-        }
-        first => {
-            if stmt.len() >= 6 && stmt[1] == "[" {
-                if let Some(close_bracket) = stmt.iter().position(|&t| t == "]") {
-                    if stmt.get(close_bracket + 1) == Some(&"=") {
-                        let idx_val = eval_expr(&stmt[2..close_bracket], variables, functions);
-                        let new_val = eval_expr(&stmt[close_bracket + 2..], variables, functions);
-                        if let Ok(index) = idx_val.as_str().parse::<usize>() {
-                            if let Some(Value::Array(items)) = variables.get_mut(first) {
-                                if index < items.len() {
-                                    items[index] = new_val;
-                                }
-                            }
-                        }
-                        return None;
-                    }
-                }
-            }
-
-            if stmt.len() >= 5 && stmt[1] == "." && stmt[2] == "push" && stmt[3] == "(" {
-                let inside = extract_delimited_slice(stmt, "(", ")");
-                let new_val = eval_expr(inside, variables, functions);
-                if let Some(Value::Array(items)) = variables.get_mut(first) {
-                    items.push(new_val);
-                }
-                return None;
-            }
-
-            if stmt.len() >= 3 && stmt[1] == "=" {
-                let value = eval_expr(&stmt[2..], variables, functions);
-
+if stmt.is_empty() {
+return None;
+}
+match stmt[0] {
+"return" => {
+return Some(eval_expr(&stmt[1..], variables, functions));
+}
+"let" | "const" => {
+if stmt.len() >= 4 && stmt[2] == "=" {
+let name = stmt[1];
+let value = eval_expr(&stmt[3..], variables, functions);
+variables.insert(name, value);
+}
+}
+"print" => {
+let inside = extract_delimited_slice(stmt, "(", ")");
+let arg_slices = split_by_top_level_comma(inside);
+for (idx, arg_slice) in arg_slices.iter().enumerate() {
+if idx > 0 {
+print!(" ");
+}
+let val = eval_expr(arg_slice, variables, functions);
+print!("{}", val);
+}
+println!();
+}
+first => {
+// Array element assignment: arr[0] = 99;
+if stmt.len() >= 6 && stmt[1] == "[" {
+if let Some(close_bracket) = stmt.iter().position(|&t| t == "]") {
+if stmt.get(close_bracket + 1) == Some(&"=") {
+let idx_val = eval_expr(&stmt[2..close_bracket], variables, functions);
+let new_val = eval_expr(&stmt[close_bracket + 2..], variables, functions);
+if let Some(n) = idx_val.as_number() {
+if n >= 0.0 {
+let index = n as usize;
+if let Some(Value::Array(items)) = variables.get_mut(first) {
+if index < items.len() {
+items[index] = new_val;
+}
+}
+}
+}
+return None;
+}
+}
+}
+// Array method: arr.push(4);
+if stmt.len() >= 5 && stmt[1] == "." && stmt[2] == "push" && stmt[3] == "(" {
+let inside = extract_delimited_slice(stmt, "(", ")");
+let new_val = eval_expr(inside, variables, functions);
+if let Some(Value::Array(items)) = variables.get_mut(first) {
+items.push(new_val);
+}
+return None;
+}
+// Variable reassignment: total = total + i;
+if stmt.len() >= 3 && stmt[1] == "=" {
+let value = eval_expr(&stmt[2..], variables, functions);
 variables.insert(first, value);
 return None;
 }
+// Native numeric i++ and i-- — zero string allocations!
 if stmt.len() == 2 && (stmt[1] == "++" || stmt[1] == "--") {
-if let Some(Value::Scalar(val)) = variables.get(first) {
-if let Ok(num) = val.parse::<i64>() {
-let next = if stmt[1] == "++" { num + 1 } else { num - 1 };
-variables.insert(first, Value::Scalar(Cow::Owned(next.to_string())));
+if let Some(Value::Number(num)) = variables.get_mut(first) {
+if stmt[1] == "++" {
+*num += 1.0;
+} else {
+*num -= 1.0;
 }
 }
 return None;
 }
+// Standalone arrow function call: greet("Myla");
 if stmt.len() >= 3 && stmt[1] == "(" {
 if functions.contains_key(first) {
 let inside = extract_delimited_slice(stmt, "(", ")");
