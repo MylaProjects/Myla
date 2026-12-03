@@ -585,8 +585,13 @@ let close_idx = brace_pairs[&i];
 let header = &tokens[start..i];
 // If { follows = (like let user = { ... };) and is NOT an arrow function (=>),
 // skip past } so ; handles it as an object literal expression!
-let is_object_literal =
-header.contains(&"=") && header.last() != Some(&"=>");
+// Replace `let is_object_literal = ...` inside `interpret` with:
+let is_object_literal = header.first() != Some(&"for")
+    && header.first() != Some(&"while")
+    && header.first() != Some(&"if")
+    && header.contains(&"=")
+    && header.last() != Some(&"=>");
+
 if is_object_literal {
 i = close_idx + 1;
 } else {

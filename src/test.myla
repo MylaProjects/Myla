@@ -1,6 +1,6 @@
 let total = 0;
 for (let i = 0; i < 10000; i++) {
     total = total + i;
-}
+};
 print("Sum of 10,000 numbers:", total);
 
