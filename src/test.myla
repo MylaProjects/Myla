@@ -1,6 +1,7 @@
 print("Hello World from Myla");
 let isReady = true;
 
+
 if (isReady) {
     print("Starting Myla loops!");
 }
@@ -17,3 +18,8 @@ for (let i = 1; i <= 3; i++) {
     }
     print("For i:", i);
 }
+
+ const printMessage = (a,b) => {
+    return(a + b);
+ }
+ print(printMessage(1,2));

@@ -8,7 +8,6 @@ pub enum Value<'a> {
     Scalar(Cow<'a, str>),
     Array(Vec<Value<'a>>),
 }
-
 impl<'a> Value<'a> {
     pub fn as_str(&self) -> Cow<'a, str> {
         match self {
@@ -20,19 +19,16 @@ impl<'a> Value<'a> {
         }
     }
 }
-
 #[derive(Clone, Copy)]
 pub struct FunctionDef<'a> {
     pub params: &'a [&'a str],
     pub body: &'a [&'a str],
 }
-
 fn split_by_top_level_comma<'a>(slice: &'a [&'a str]) -> Vec<&'a [&'a str]> {
     let mut parts = Vec::new();
     let mut depth_paren = 0;
     let mut depth_bracket = 0;
     let mut start = 0;
-
     for (i, &tok) in slice.iter().enumerate() {
         match tok {
             "(" => depth_paren += 1,
@@ -53,7 +49,6 @@ fn split_by_top_level_comma<'a>(slice: &'a [&'a str]) -> Vec<&'a [&'a str]> {
     }
     parts
 }
-
 fn extract_delimited_slice<'a>(
     slice: &'a [&'a str],
     open_tok: &str,
@@ -78,13 +73,50 @@ fn extract_delimited_slice<'a>(
     }
     &[]
 }
-
 fn resolve_atom<'a>(token: &'a str, variables: &HashMap<&'a str, Value<'a>>) -> Value<'a> {
     if let Some(val) = variables.get(token) {
         val.clone()
     } else {
         Value::Scalar(Cow::Borrowed(token.trim_matches('"')))
     }
+}
+fn is_wrapped_in_parens(expr: &[&str]) -> bool {
+    if expr.len() < 2 || expr.first() != Some(&"(") || expr.last() != Some(&")") {
+        return false;
+    }
+    let mut depth = 0;
+    for (i, &tok) in expr.iter().enumerate() {
+        if tok == "(" {
+            depth += 1;
+        } else if tok == ")" {
+            depth -= 1;
+            // If the opening '(' closes before the very last token (e.g. `(1 + 2) + (3 + 4)`),
+            // the whole expression is NOT wrapped in a single pair of outer parentheses.
+            if depth == 0 && i < expr.len() - 1 {
+                return false;
+            }
+        }
+    }
+    depth == 0
+}
+
+fn find_top_level_op(expr: &[&str], ops: &[&str]) -> Option<usize> {
+    let mut depth_paren = 0;
+    let mut depth_bracket = 0;
+    // Scan right-to-left so left-associative operations (like `10 - 3 - 2`) evaluate `(10 - 3) - 2`
+    for i in (0..expr.len()).rev() {
+        match expr[i] {
+            ")" => depth_paren += 1,
+            "(" => depth_paren -= 1,
+            "]" => depth_bracket += 1,
+            "[" => depth_bracket -= 1,
+            tok if depth_paren == 0 && depth_bracket == 0 && ops.contains(&tok) => {
+                return Some(i);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn eval_expr<'a>(
@@ -96,6 +128,40 @@ fn eval_expr<'a>(
         return Value::Scalar(Cow::Borrowed(""));
     }
 
+    // 1. Unwrap outer parentheses like `(a + b)` in `return(a + b);`
+    if is_wrapped_in_parens(expr) {
+        return eval_expr(&expr[1..expr.len() - 1], variables, functions);
+    }
+
+    // 2. Binary operations with proper operator precedence (`+`/`-` before `*`/`/`)
+    if let Some(op_idx) = find_top_level_op(expr, &["+", "-"])
+        .or_else(|| find_top_level_op(expr, &["*", "/"]))
+    {
+        if op_idx > 0 && op_idx + 1 < expr.len() {
+            let left = eval_expr(&expr[..op_idx], variables, functions).as_str();
+            let op = expr[op_idx];
+            let right = eval_expr(&expr[op_idx + 1..], variables, functions).as_str();
+
+            if let (Ok(l_num), Ok(r_num)) = (left.parse::<f64>(), right.parse::<f64>()) {
+                let res = match op {
+                    "+" => l_num + r_num,
+                    "-" => l_num - r_num,
+                    "*" => l_num * r_num,
+                    "/" => l_num / r_num,
+                    _ => return Value::Scalar(Cow::Owned(format!("{}{}{}", left, op, right))),
+                };
+                return if res.fract() == 0.0 {
+                    Value::Scalar(Cow::Owned((res as i64).to_string()))
+                } else {
+                    Value::Scalar(Cow::Owned(res.to_string()))
+                };
+            } else if op == "+" {
+                return Value::Scalar(Cow::Owned(format!("{}{}", left, right)));
+            }
+        }
+    }
+
+    // 3. Array literal: `[1, 2, "three"]`
     if expr.first() == Some(&"[") && expr.last() == Some(&"]") {
         let inner = &expr[1..expr.len() - 1];
         let items = split_by_top_level_comma(inner)
@@ -105,12 +171,14 @@ fn eval_expr<'a>(
         return Value::Array(items);
     }
 
+    // 4. Array length property: `arr.length`
     if expr.len() == 3 && expr[1] == "." && expr[2] == "length" {
         if let Some(Value::Array(items)) = variables.get(expr[0]) {
             return Value::Scalar(Cow::Owned(items.len().to_string()));
         }
     }
 
+    // 5. Array indexing: `arr[0]` or `arr[i]`
     if expr.len() >= 4 && expr[1] == "[" && expr.last() == Some(&"]") {
         let idx_slice = &expr[2..expr.len() - 1];
         let idx_val = eval_expr(idx_slice, variables, functions);
@@ -124,6 +192,7 @@ fn eval_expr<'a>(
         }
     }
 
+    // 6. Function call returning a value: `add(2, 3)`
     if expr.len() >= 3 && expr[1] == "(" && expr.last() == Some(&")") {
         if let Some(ret_val) = call_function(
             expr[0],
@@ -136,31 +205,9 @@ fn eval_expr<'a>(
         return Value::Scalar(Cow::Borrowed("undefined"));
     }
 
+    // 7. Single atom
     if expr.len() == 1 {
         return resolve_atom(expr[0], variables);
-    }
-
-    if expr.len() == 3 {
-        let left = eval_expr(&expr[0..1], variables, functions).as_str();
-        let op = expr[1];
-        let right = eval_expr(&expr[2..3], variables, functions).as_str();
-
-        if let (Ok(l_num), Ok(r_num)) = (left.parse::<f64>(), right.parse::<f64>()) {
-            let res = match op {
-                "+" => l_num + r_num,
-                "-" => l_num - r_num,
-                "*" => l_num * r_num,
-                "/" => l_num / r_num,
-                _ => return Value::Scalar(Cow::Owned(format!("{}{}{}", left, op, right))),
-            };
-            return if res.fract() == 0.0 {
-                Value::Scalar(Cow::Owned((res as i64).to_string()))
-            } else {
-                Value::Scalar(Cow::Owned(res.to_string()))
-            };
-        } else if op == "+" {
-            return Value::Scalar(Cow::Owned(format!("{}{}", left, right)));
-        }
     }
 
     resolve_atom(expr[0], variables)
@@ -217,7 +264,6 @@ fn eval_bool<'a>(
 
     false
 }
-
 fn call_function<'a>(
     func_name: &'a str,
     raw_args_slice: &'a [&'a str],
@@ -250,7 +296,6 @@ fn call_function<'a>(
 
     return_val
 }
-
 fn execute_statement<'a>(
     stmt: &'a [&'a str],
     variables: &mut HashMap<&'a str, Value<'a>>,
