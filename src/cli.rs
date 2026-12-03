@@ -187,7 +187,9 @@ pub fn run() {
     };
 
     let contents = parser::strip_comments(&raw_contents);
-    let tokens = parser::tokenize(&contents);
+            let tokens: &'static [&'static str] =
+            Box::leak(parser::tokenize(static_source).into_boxed_slice());
+
 
     if config.show_tokens {
         println!("Tokens: {:?}", tokens);
