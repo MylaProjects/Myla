@@ -83,7 +83,7 @@ fn run_repl(show_tokens: bool) {
         match stdin.read_line(&mut line) {
             Ok(0) => {
                 println!();
-                break; // Ctrl+D (EOF)
+                break;
             }
             Ok(_) => {}
             Err(e) => {
@@ -94,7 +94,6 @@ fn run_repl(show_tokens: bool) {
 
         let trimmed = line.trim();
 
-        // REPL meta-commands when not in the middle of a multi-line block
         if buffer.is_empty() {
             match trimmed {
                 "" => continue,
@@ -128,14 +127,12 @@ fn run_repl(show_tokens: bool) {
 
         buffer.push_str(&line);
 
-        // Wait for closing braces if user is typing a multi-line block (`if`, `for`, `=> { ... }`)
         let open_braces = buffer.matches('{').count();
         let close_braces = buffer.matches('}').count();
         if open_braces > close_braces {
             continue;
         }
 
-        // Auto-append ';' on single statements if user forgot it (e.g. `let x = 5` or `print(x)`)
         let mut ready_source = buffer.trim().to_string();
         if !ready_source.ends_with(';') && !ready_source.ends_with('}') {
             ready_source.push(';');
@@ -147,15 +144,15 @@ fn run_repl(show_tokens: bool) {
             continue;
         }
 
-        // Keep REPL line alive for the session so zero-copy &'static str slices stay valid
         let static_source: &'static str = Box::leak(cleaned.into_boxed_str());
-        let tokens = parser::tokenize(static_source);
+        let tokens: &'static [&'static str] =
+            Box::leak(parser::tokenize(static_source).into_boxed_slice());
 
         if show_tokens {
             println!("Tokens: {:?}", tokens);
         }
 
-        let brace_pairs = match parser::find_matched_braces(&tokens) {
+        let brace_pairs = match parser::find_matched_braces(tokens) {
             Ok(pairs) => pairs,
             Err(e) => {
                 eprintln!("Syntax error: {}", e);
@@ -163,7 +160,7 @@ fn run_repl(show_tokens: bool) {
             }
         };
 
-        interpreter::interpret(&tokens, &brace_pairs, &mut variables, &mut functions);
+        interpreter::interpret(tokens, &brace_pairs, &mut variables, &mut functions);
     }
 }
 
@@ -187,9 +184,7 @@ pub fn run() {
     };
 
     let contents = parser::strip_comments(&raw_contents);
-            let tokens: &'static [&'static str] =
-            Box::leak(parser::tokenize(static_source).into_boxed_slice());
-
+    let tokens = parser::tokenize(&contents);
 
     if config.show_tokens {
         println!("Tokens: {:?}", tokens);
