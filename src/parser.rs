@@ -52,6 +52,21 @@ pub fn tokenize<'a>(contents: &'a str) -> Vec<&'a str> {
             }
             tokens.push(&contents[idx..idx + 2]);
             idx += 2;
+        } else if ch == '.' {
+            let is_decimal = start.map_or(false, |s| {
+                contents[s..idx].chars().all(|c| c.is_ascii_digit())
+            }) && contents[idx + 1..]
+                .chars()
+                .next()
+                .map_or(false, |c| c.is_ascii_digit());
+
+            if !is_decimal {
+                if let Some(s) = start.take() {
+                    tokens.push(&contents[s..idx]);
+                }
+                tokens.push(&contents[idx..idx + ch_len]);
+            }
+            idx += ch_len;
         } else if matches!(
             ch,
             '(' | ')'
@@ -60,7 +75,6 @@ pub fn tokenize<'a>(contents: &'a str) -> Vec<&'a str> {
                 | '['
                 | ']'
                 | ','
-                | '.'
                 | ':'
                 | ';'
                 | '='
