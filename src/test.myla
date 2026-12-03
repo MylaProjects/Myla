@@ -25,7 +25,8 @@ if (score > 100) {
 // ==========================================
 // 3. ARRAYS ([...], indexing, .push(), .length)
 // ==========================================
-let nums =;
+let nums = [10, 20, 30];
+
 nums.push(40);
 nums[0] = 99;
 print("Array:", nums, "| Length:", nums.length);
