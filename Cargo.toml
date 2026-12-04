@@ -6,5 +6,7 @@ edition = "2024"
 [[bin]]
 name = "myla"
 path = "src/main.rs"
-
+[[bin]]
+name = "calvin"
+path = "src/calvin.rs"
 [dependencies]
