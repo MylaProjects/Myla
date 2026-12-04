@@ -336,11 +336,11 @@ fn eval_expr<'a>(
         }
     }
 
-    // `import("math.myla")` or `import("pkg_name")`
+     // `import("math.myla")` or `import("pkg_name")`
     if expr.len() >= 3 && expr[0] == "import" && expr[1] == "(" && expr.last() == Some(&")") {
         let inside = extract_delimited_slice(expr, "(", ")");
-        if let Some(&spec_tok) = inside.first() {
-            let spec = eval_expr(&[spec_tok], variables, functions, public_items).to_string();
+        if !inside.is_empty() {
+            let spec = eval_expr(inside, variables, functions, public_items).to_string();
             let imported_map = run_module(&spec);
             return Value::Object(imported_map);
         }
