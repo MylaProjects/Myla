@@ -4,9 +4,10 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::driver::{DriverRegistry, FsDriver, NativeFnPtr};
 use crate::parser::{find_matched_braces, strip_comments, tokenize};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Value<'a> {
     Number(f64),
     Bool(bool),
@@ -14,6 +15,21 @@ pub enum Value<'a> {
     Array(Vec<Value<'a>>),
     Object(HashMap<String, Value<'a>>),
     Func(FunctionDef<'a>),
+    NativeFn(NativeFnPtr),
+}
+
+impl<'a> fmt::Debug for Value<'a> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Number(n) => write!(f, "Number({})", n),
+            Value::Bool(b) => write!(f, "Bool({})", b),
+            Value::Text(s) => write!(f, "Text({:?})", s),
+            Value::Array(a) => write!(f, "Array({:?})", a),
+            Value::Object(o) => write!(f, "Object({:?})", o),
+            Value::Func(_) => write!(f, "Func"),
+            Value::NativeFn(_) => write!(f, "NativeFn"),
+        }
+    }
 }
 
 impl<'a> fmt::Display for Value<'a> {
@@ -49,6 +65,7 @@ impl<'a> fmt::Display for Value<'a> {
                 write!(f, " }}")
             }
             Value::Func(_) => write!(f, "[Function]"),
+            Value::NativeFn(_) => write!(f, "[NativeFunction]"),
         }
     }
 }
@@ -59,7 +76,7 @@ impl<'a> Value<'a> {
             Value::Number(n) => Some(*n),
             Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
             Value::Text(s) => s.parse::<f64>().ok(),
-            Value::Array(_) | Value::Object(_) | Value::Func(_) => None,
+            Value::Array(_) | Value::Object(_) | Value::Func(_) | Value::NativeFn(_) => None,
         }
     }
 
@@ -70,7 +87,7 @@ impl<'a> Value<'a> {
             Value::Text(s) => !s.is_empty() && s != "false" && s != "0",
             Value::Array(items) => !items.is_empty(),
             Value::Object(map) => !map.is_empty(),
-            Value::Func(_) => true,
+            Value::Func(_) | Value::NativeFn(_) => true,
         }
     }
 }
@@ -79,6 +96,12 @@ impl<'a> Value<'a> {
 pub struct FunctionDef<'a> {
     pub params: &'a [&'a str],
     pub body: &'a [&'a str],
+}
+
+fn default_drivers() -> DriverRegistry {
+    let mut registry = DriverRegistry::new();
+    registry.register_driver(FsDriver);
+    registry
 }
 
 fn resolve_import_path(specifier: &str) -> Option<PathBuf> {
@@ -92,7 +115,6 @@ fn resolve_import_path(specifier: &str) -> Option<PathBuf> {
         return Some(with_ext);
     }
 
-    // Packages installed by `calvin` into `myla_modules/<name>/index.myla`
     let pkg_index = PathBuf::from(format!("myla_modules/{}/index.myla", specifier));
     if pkg_index.is_file() {
         return Some(pkg_index);
@@ -299,6 +321,27 @@ fn invoke_function_def<'a>(
     return_val
 }
 
+fn invoke_native_fn<'a>(
+    native_fn: NativeFnPtr,
+    raw_args_slice: &'a [&'a str],
+    variables: &mut HashMap<&'a str, Value<'a>>,
+    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+    public_items: &mut HashMap<String, Value<'a>>,
+) -> Value<'a> {
+    let evaluated_args: Vec<Value<'a>> = split_by_top_level_comma(raw_args_slice)
+        .into_iter()
+        .map(|arg_slice| eval_expr(arg_slice, variables, functions, public_items))
+        .collect();
+
+    match native_fn(&evaluated_args) {
+        Ok(val) => val,
+        Err(err) => {
+            eprintln!("Driver error: {}", err);
+            Value::Text(Cow::Borrowed("undefined"))
+        }
+    }
+}
+
 fn eval_expr<'a>(
     expr: &'a [&'a str],
     variables: &mut HashMap<&'a str, Value<'a>>,
@@ -336,33 +379,41 @@ fn eval_expr<'a>(
         }
     }
 
-     // `import("math.myla")` or `import("pkg_name")`
+    // `import("fs")`, `import("math.myla")`, or `import("pkg_name")`
     if expr.len() >= 3 && expr[0] == "import" && expr[1] == "(" && expr.last() == Some(&")") {
         let inside = extract_delimited_slice(expr, "(", ")");
         if !inside.is_empty() {
             let spec = eval_expr(inside, variables, functions, public_items).to_string();
+
+            if let Some(driver_exports) = default_drivers().get_module(&spec) {
+                return Value::Object(driver_exports);
+            }
+
             let imported_map = run_module(&spec);
             return Value::Object(imported_map);
         }
     }
 
-    // Object method call returning a value: `math.add(2, 3)`
+    // Object / Driver method call returning a value: `fs.read("a.txt")` or `math.add(2, 3)`
     if expr.len() >= 5 && expr[1] == "." && expr[3] == "(" && expr.last() == Some(&")") {
         let obj_name = expr[0];
         let method_name = expr[2];
-        let func_opt = if let Some(Value::Object(map)) = variables.get(obj_name) {
-            if let Some(Value::Func(f)) = map.get(method_name) {
-                Some(*f)
-            } else {
-                None
-            }
+        let member_opt = if let Some(Value::Object(map)) = variables.get(obj_name) {
+            map.get(method_name).cloned()
         } else {
             None
         };
-        if let Some(func) = func_opt {
-            let inside = extract_delimited_slice(expr, "(", ")");
-            return invoke_function_def(func, inside, variables, functions, public_items)
-                .unwrap_or(Value::Text(Cow::Borrowed("undefined")));
+
+        let inside = extract_delimited_slice(expr, "(", ")");
+        match member_opt {
+            Some(Value::Func(func)) => {
+                return invoke_function_def(func, inside, variables, functions, public_items)
+                    .unwrap_or(Value::Text(Cow::Borrowed("undefined")));
+            }
+            Some(Value::NativeFn(native_fn)) => {
+                return invoke_native_fn(native_fn, inside, variables, functions, public_items);
+            }
+            _ => {}
         }
     }
 
@@ -507,7 +558,6 @@ fn execute_statement<'a>(
         return None;
     }
 
-    // Check optional `public` or `private` visibility modifier
     let (is_public, decl) = match stmt[0] {
         "public" => (true, &stmt[1..]),
         "private" => (false, &stmt[1..]),
@@ -545,22 +595,26 @@ fn execute_statement<'a>(
             println!();
         }
         first => {
-            // Standalone method call on an imported object: `math.sayHi("Myla");`
+            // Standalone Object / Driver method call: `fs.write("a.txt", "hi");`
             if decl.len() >= 5 && decl[1] == "." && decl[3] == "(" {
                 let method_name = decl[2];
-                let func_opt = if let Some(Value::Object(map)) = variables.get(first) {
-                    if let Some(Value::Func(f)) = map.get(method_name) {
-                        Some(*f)
-                    } else {
-                        None
-                    }
+                let member_opt = if let Some(Value::Object(map)) = variables.get(first) {
+                    map.get(method_name).cloned()
                 } else {
                     None
                 };
-                if let Some(func) = func_opt {
-                    let inside = extract_delimited_slice(decl, "(", ")");
-                    invoke_function_def(func, inside, variables, functions, public_items);
-                    return None;
+
+                let inside = extract_delimited_slice(decl, "(", ")");
+                match member_opt {
+                    Some(Value::Func(func)) => {
+                        invoke_function_def(func, inside, variables, functions, public_items);
+                        return None;
+                    }
+                    Some(Value::NativeFn(native_fn)) => {
+                        invoke_native_fn(native_fn, inside, variables, functions, public_items);
+                        return None;
+                    }
+                    _ => {}
                 }
             }
 
