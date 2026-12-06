@@ -330,9 +330,9 @@ fn invoke_native_fn<'a>(
     functions: &mut HashMap<&'a str, FunctionDef<'a>>,
     public_items: &mut HashMap<String, Value<'a>>,
 ) -> Value<'a> {
+    let evaluated_args: Vec<Value<'a>> = split_by_top_level_comma(raw_args_slice)
+        .into_iter()
 
-let evaluated_args: Vec<Value<'a>> = split_by_top_level_comma(raw_args_slice)
-.into_iter()
 .map(|arg_slice| eval_expr(arg_slice, variables, functions, public_items))
 .collect();
 match native_fn(&evaluated_args) {
