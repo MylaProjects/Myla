@@ -13,7 +13,7 @@ pub struct CliConfig {
 }
 
 pub fn print_help() {
-    println!("Myla Programming Language v0.2.0");
+    println!("Myla Programming Language v0.3.0");
     println!();
     println!("USAGE:");
     println!("    myla                  Start interactive REPL");
@@ -38,7 +38,7 @@ pub fn parse_args() -> CliConfig {
                 process::exit(0);
             }
             "-v" | "--version" => {
-                println!("myla 0.2.0");
+                println!("myla 0.3.0");
                 process::exit(0);
             }
             "-t" | "--tokens" => {
@@ -62,7 +62,7 @@ pub fn parse_args() -> CliConfig {
 }
 
 fn run_repl(show_tokens: bool) {
-    println!("Myla v0.2.0 Interactive REPL");
+    println!("Myla v0.3.0 Interactive REPL");
     println!("Type Myla code, or .help / .vars / .clear / .exit");
     println!();
 

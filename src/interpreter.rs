@@ -4,7 +4,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::driver::{DriverRegistry, FsDriver, NativeFnPtr};
+use crate::driver::{load_external_driver, NativeFnPtr};
 use crate::parser::{find_matched_braces, strip_comments, tokenize};
 
 #[derive(Clone)]
@@ -71,7 +71,7 @@ impl<'a> fmt::Display for Value<'a> {
 }
 
 impl<'a> Value<'a> {
-    fn as_number(&self) -> Option<f64> {
+    pub fn as_number(&self) -> Option<f64> {
         match self {
             Value::Number(n) => Some(*n),
             Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
@@ -80,7 +80,7 @@ impl<'a> Value<'a> {
         }
     }
 
-    fn is_truthy(&self) -> bool {
+    pub fn is_truthy(&self) -> bool {
         match self {
             Value::Bool(b) => *b,
             Value::Number(n) => *n != 0.0 && !n.is_nan(),
@@ -98,12 +98,6 @@ pub struct FunctionDef<'a> {
     pub body: &'a [&'a str],
 }
 
-fn default_drivers() -> DriverRegistry {
-    let mut registry = DriverRegistry::new();
-    registry.register_driver(FsDriver);
-    registry
-}
-
 fn resolve_import_path(specifier: &str) -> Option<PathBuf> {
     let direct = Path::new(specifier);
     if direct.is_file() {
@@ -115,14 +109,22 @@ fn resolve_import_path(specifier: &str) -> Option<PathBuf> {
         return Some(with_ext);
     }
 
-    let pkg_index = PathBuf::from(format!("myla_modules/{}/index.myla", specifier));
-    if pkg_index.is_file() {
-        return Some(pkg_index);
+    let local_pkg = PathBuf::from(format!("myla_modules/{}/index.myla", specifier));
+    if local_pkg.is_file() {
+        return Some(local_pkg);
     }
 
-    let pkg_named = PathBuf::from(format!("myla_modules/{}/{}.myla", specifier, specifier));
-    if pkg_named.is_file() {
-        return Some(pkg_named);
+    let local_named = PathBuf::from(format!("myla_modules/{}/{}.myla", specifier, specifier));
+    if local_named.is_file() {
+        return Some(local_named);
+    }
+
+    if let Ok(home) = std::env::var("HOME") {
+        let global_pkg =
+            PathBuf::from(format!("{}/.myla/myla_modules/{}/index.myla", home, specifier));
+        if global_pkg.is_file() {
+            return Some(global_pkg);
+        }
     }
 
     None
@@ -328,620 +330,576 @@ fn invoke_native_fn<'a>(
     functions: &mut HashMap<&'a str, FunctionDef<'a>>,
     public_items: &mut HashMap<String, Value<'a>>,
 ) -> Value<'a> {
-    let evaluated_args: Vec<Value<'a>> = split_by_top_level_comma(raw_args_slice)
-        .into_iter()
-        .map(|arg_slice| eval_expr(arg_slice, variables, functions, public_items))
-        .collect();
 
-    match native_fn(&evaluated_args) {
-        Ok(val) => val,
-        Err(err) => {
-            eprintln!("Driver error: {}", err);
-            Value::Text(Cow::Borrowed("undefined"))
-        }
-    }
+let evaluated_args: Vec<Value<'a>> = split_by_top_level_comma(raw_args_slice)
+.into_iter()
+.map(|arg_slice| eval_expr(arg_slice, variables, functions, public_items))
+.collect();
+match native_fn(&evaluated_args) {
+Ok(val) => val,
+Err(err) => {
+eprintln!("Driver error: {}", err);
+Value::Text(Cow::Borrowed("undefined"))
 }
-
+}
+}
 fn eval_expr<'a>(
-    expr: &'a [&'a str],
-    variables: &mut HashMap<&'a str, Value<'a>>,
-    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
-    public_items: &mut HashMap<String, Value<'a>>,
+expr: &'a [&'a str],
+variables: &mut HashMap<&'a str, Value<'a>>,
+functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+public_items: &mut HashMap<String, Value<'a>>,
 ) -> Value<'a> {
-    if expr.is_empty() {
-        return Value::Text(Cow::Borrowed(""));
-    }
-
-    if is_wrapped_in_parens(expr) {
-        return eval_expr(&expr[1..expr.len() - 1], variables, functions, public_items);
-    }
-
-    if let Some(op_idx) = find_top_level_op(expr, &["+", "-"])
-        .or_else(|| find_top_level_op(expr, &["*", "/"]))
-    {
-        if op_idx > 0 && op_idx + 1 < expr.len() {
-            let left = eval_expr(&expr[..op_idx], variables, functions, public_items);
-            let op = expr[op_idx];
-            let right = eval_expr(&expr[op_idx + 1..], variables, functions, public_items);
-
-            if let (Some(l_num), Some(r_num)) = (left.as_number(), right.as_number()) {
-                let res = match op {
-                    "+" => l_num + r_num,
-                    "-" => l_num - r_num,
-                    "*" => l_num * r_num,
-                    "/" => l_num / r_num,
-                    _ => 0.0,
-                };
-                return Value::Number(res);
-            } else if op == "+" {
-                return Value::Text(Cow::Owned(format!("{}{}", left, right)));
-            }
-        }
-    }
-
-    // `import("fs")`, `import("math.myla")`, or `import("pkg_name")`
-    if expr.len() >= 3 && expr[0] == "import" && expr[1] == "(" && expr.last() == Some(&")") {
-        let inside = extract_delimited_slice(expr, "(", ")");
-        if !inside.is_empty() {
-            let spec = eval_expr(inside, variables, functions, public_items).to_string();
-
-            if let Some(driver_exports) = default_drivers().get_module(&spec) {
-                return Value::Object(driver_exports);
-            }
-
-            let imported_map = run_module(&spec);
-            return Value::Object(imported_map);
-        }
-    }
-
-    // Object / Driver method call returning a value: `fs.read("a.txt")` or `math.add(2, 3)`
-    if expr.len() >= 5 && expr[1] == "." && expr[3] == "(" && expr.last() == Some(&")") {
-        let obj_name = expr[0];
-        let method_name = expr[2];
-        let member_opt = if let Some(Value::Object(map)) = variables.get(obj_name) {
-            map.get(method_name).cloned()
-        } else {
-            None
-        };
-
-        let inside = extract_delimited_slice(expr, "(", ")");
-        match member_opt {
-            Some(Value::Func(func)) => {
-                return invoke_function_def(func, inside, variables, functions, public_items)
-                    .unwrap_or(Value::Text(Cow::Borrowed("undefined")));
-            }
-            Some(Value::NativeFn(native_fn)) => {
-                return invoke_native_fn(native_fn, inside, variables, functions, public_items);
-            }
-            _ => {}
-        }
-    }
-
-    // Object literal: `{ name: "Myla", age: 1 }`
-    if expr.first() == Some(&"{") && expr.last() == Some(&"}") {
-        let inner = &expr[1..expr.len() - 1];
-        let mut map = HashMap::new();
-        for entry in split_by_top_level_comma(inner) {
-            if let Some(colon_idx) = entry.iter().position(|&t| t == ":") {
-                if colon_idx > 0 && colon_idx + 1 < entry.len() {
-                    let key = entry[0].trim_matches('"').to_string();
-                    let val = eval_expr(&entry[colon_idx + 1..], variables, functions, public_items);
-                    map.insert(key, val);
-                }
-            }
-        }
-        return Value::Object(map);
-    }
-
-    // Array literal: `[1, 2, "three"]`
-    if expr.first() == Some(&"[") && expr.last() == Some(&"]") {
-        let inner = &expr[1..expr.len() - 1];
-        let items = split_by_top_level_comma(inner)
-            .into_iter()
-            .map(|item_slice| eval_expr(item_slice, variables, functions, public_items))
-            .collect();
-        return Value::Array(items);
-    }
-
-    // Dot property access: `arr.length` or `math.PI`
-    if expr.len() == 3 && expr[1] == "." {
-        match variables.get(expr[0]) {
-            Some(Value::Array(items)) if expr[2] == "length" => {
-                return Value::Number(items.len() as f64);
-            }
-            Some(Value::Object(map)) => {
-                return map
-                    .get(expr[2])
-                    .cloned()
-                    .unwrap_or(Value::Text(Cow::Borrowed("undefined")));
-            }
-            _ => {}
-        }
-    }
-
-    // Bracket indexing: `arr[0]` or `user["name"]`
-    if expr.len() >= 4 && expr[1] == "[" && expr.last() == Some(&"]") {
-        let idx_slice = &expr[2..expr.len() - 1];
-        let idx_val = eval_expr(idx_slice, variables, functions, public_items);
-        match variables.get(expr[0]) {
-            Some(Value::Array(items)) => {
-                if let Some(n) = idx_val.as_number() {
-                    if n >= 0.0 {
-                        return items
-                            .get(n as usize)
-                            .cloned()
-                            .unwrap_or(Value::Text(Cow::Borrowed("undefined")));
-                    }
-                }
-            }
-            Some(Value::Object(map)) => {
-                let key = idx_val.to_string();
-                return map
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or(Value::Text(Cow::Borrowed("undefined")));
-            }
-            _ => {}
-        }
-    }
-
-    // Function call returning a value: `add(2, 3)`
-    if expr.len() >= 3 && expr[1] == "(" && expr.last() == Some(&")") {
-        if let Some(&func) = functions.get(expr[0]) {
-            let inside = extract_delimited_slice(expr, "(", ")");
-            return invoke_function_def(func, inside, variables, functions, public_items)
-                .unwrap_or(Value::Text(Cow::Borrowed("undefined")));
-        }
-        return Value::Text(Cow::Borrowed("undefined"));
-    }
-
-    if expr.len() == 1 {
-        return resolve_atom(expr[0], variables);
-    }
-
-    resolve_atom(expr[0], variables)
+if expr.is_empty() {
+return Value::Text(Cow::Borrowed(""));
 }
-
+if is_wrapped_in_parens(expr) {
+return eval_expr(&expr[1..expr.len() - 1], variables, functions, public_items);
+}
+if let Some(op_idx) = find_top_level_op(expr, &["+", "-"])
+.or_else(|| find_top_level_op(expr, &["*", "/"]))
+{
+if op_idx > 0 && op_idx + 1 < expr.len() {
+let left = eval_expr(&expr[..op_idx], variables, functions, public_items);
+let op = expr[op_idx];
+let right = eval_expr(&expr[op_idx + 1..], variables, functions, public_items);
+if let (Some(l_num), Some(r_num)) = (left.as_number(), right.as_number()) {
+let res = match op {
+"+" => l_num + r_num,
+"-" => l_num - r_num,
+"*" => l_num * r_num,
+"/" => l_num / r_num,
+_ => 0.0,
+};
+return Value::Number(res);
+} else if op == "+" {
+return Value::Text(Cow::Owned(format!("{}{}", left, right)));
+}
+}
+}
+// import("fs"), import("math.myla"), or import("pkg_name")
+if expr.len() >= 3 && expr[0] == "import" && expr[1] == "(" && expr.last() == Some(&")") {
+let inside = extract_delimited_slice(expr, "(", ")");
+if !inside.is_empty() {
+let spec = eval_expr(inside, variables, functions, public_items).to_string();
+if let Some(driver_exports) = load_external_driver(&spec) {
+return Value::Object(driver_exports);
+}
+let imported_map = run_module(&spec);
+return Value::Object(imported_map);
+}
+}
+// Object / Driver method call returning a value: fs.read("a.txt") or math.add(2, 3)
+if expr.len() >= 5 && expr[1] == "." && expr[3] == "(" && expr.last() == Some(&")") {
+let obj_name = expr[0];
+let method_name = expr[2];
+let member_opt = if let Some(Value::Object(map)) = variables.get(obj_name) {
+map.get(method_name).cloned()
+} else {
+None
+};
+let inside = extract_delimited_slice(expr, "(", ")");
+match member_opt {
+Some(Value::Func(func)) => {
+return invoke_function_def(func, inside, variables, functions, public_items)
+.unwrap_or(Value::Text(Cow::Borrowed("undefined")));
+}
+Some(Value::NativeFn(native_fn)) => {
+return invoke_native_fn(native_fn, inside, variables, functions, public_items);
+}
+_ => {}
+}
+}
+// Object literal: { name: "Myla", age: 1 }
+if expr.first() == Some(&"{") && expr.last() == Some(&"}") {
+let inner = &expr[1..expr.len() - 1];
+let mut map = HashMap::new();
+for entry in split_by_top_level_comma(inner) {
+if let Some(colon_idx) = entry.iter().position(|&t| t == ":") {
+if colon_idx > 0 && colon_idx + 1 < entry.len() {
+let key = entry[0].trim_matches('"').to_string();
+let val = eval_expr(&entry[colon_idx + 1..], variables, functions, public_items);
+map.insert(key, val);
+}
+}
+}
+return Value::Object(map);
+}
+// Array literal: [1, 2, "three"]
+if expr.first() == Some(&"[") && expr.last() == Some(&"]") {
+let inner = &expr[1..expr.len() - 1];
+let items = split_by_top_level_comma(inner)
+.into_iter()
+.map(|item_slice| eval_expr(item_slice, variables, functions, public_items))
+.collect();
+return Value::Array(items);
+}
+// Dot property access: arr.length or math.PI
+if expr.len() == 3 && expr[1] == "." {
+match variables.get(expr[0]) {
+Some(Value::Array(items)) if expr[2] == "length" => {
+return Value::Number(items.len() as f64);
+}
+Some(Value::Object(map)) => {
+return map
+.get(expr[2])
+.cloned()
+.unwrap_or(Value::Text(Cow::Borrowed("undefined")));
+}
+_ => {}
+}
+}
+// Bracket indexing: arr[0] or user["name"]
+if expr.len() >= 4 && expr[1] == "[" && expr.last() == Some(&"]") {
+let idx_slice = &expr[2..expr.len() - 1];
+let idx_val = eval_expr(idx_slice, variables, functions, public_items);
+match variables.get(expr[0]) {
+Some(Value::Array(items)) => {
+if let Some(n) = idx_val.as_number() {
+if n >= 0.0 {
+return items
+.get(n as usize)
+.cloned()
+.unwrap_or(Value::Text(Cow::Borrowed("undefined")));
+}
+}
+}
+Some(Value::Object(map)) => {
+let key = idx_val.to_string();
+return map
+.get(&key)
+.cloned()
+.unwrap_or(Value::Text(Cow::Borrowed("undefined")));
+}
+_ => {}
+}
+}
+// Function call returning a value: add(2, 3)
+if expr.len() >= 3 && expr[1] == "(" && expr.last() == Some(&")") {
+if let Some(&func) = functions.get(expr[0]) {
+let inside = extract_delimited_slice(expr, "(", ")");
+return invoke_function_def(func, inside, variables, functions, public_items)
+.unwrap_or(Value::Text(Cow::Borrowed("undefined")));
+}
+return Value::Text(Cow::Borrowed("undefined"));
+}
+if expr.len() == 1 {
+return resolve_atom(expr[0], variables);
+}
+resolve_atom(expr[0], variables)
+}
 fn eval_bool<'a>(
-    cond: &'a [&'a str],
-    variables: &mut HashMap<&'a str, Value<'a>>,
-    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
-    public_items: &mut HashMap<String, Value<'a>>,
+cond: &'a [&'a str],
+variables: &mut HashMap<&'a str, Value<'a>>,
+functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+public_items: &mut HashMap<String, Value<'a>>,
 ) -> bool {
-    if cond.is_empty() {
-        return false;
-    }
-
-    if cond.len() == 2 && cond[0] == "!" {
-        return !eval_bool(&cond[1..], variables, functions, public_items);
-    }
-
-    if let Some(op_idx) = cond
-        .iter()
-        .position(|&t| matches!(t, "==" | "!=" | "<" | ">" | "<=" | ">="))
-    {
-        let left = eval_expr(&cond[..op_idx], variables, functions, public_items);
-        let op = cond[op_idx];
-        let right = eval_expr(&cond[op_idx + 1..], variables, functions, public_items);
-
-        if let (Some(l_num), Some(r_num)) = (left.as_number(), right.as_number()) {
-            return match op {
-                "==" => l_num == r_num,
-                "!=" => l_num != r_num,
-                "<" => l_num < r_num,
-                ">" => l_num > r_num,
-                "<=" => l_num <= r_num,
-                ">=" => l_num >= r_num,
-                _ => false,
-            };
-        } else {
-            let l_str = left.to_string();
-            let r_str = right.to_string();
-            return match op {
-                "==" => l_str == r_str,
-                "!=" => l_str != r_str,
-                _ => false,
-            };
-        }
-    }
-
-    eval_expr(cond, variables, functions, public_items).is_truthy()
+if cond.is_empty() {
+return false;
 }
-
+if cond.len() == 2 && cond[0] == "!" {
+return !eval_bool(&cond[1..], variables, functions, public_items);
+}
+if let Some(op_idx) = cond
+.iter()
+.position(|&t| matches!(t, "==" | "!=" | "<" | ">" | "<=" | ">="))
+{
+let left = eval_expr(&cond[..op_idx], variables, functions, public_items);
+let op = cond[op_idx];
+let right = eval_expr(&cond[op_idx + 1..], variables, functions, public_items);
+if let (Some(l_num), Some(r_num)) = (left.as_number(), right.as_number()) {
+return match op {
+"==" => l_num == r_num,
+"!=" => l_num != r_num,
+"<" => l_num < r_num,
+">" => l_num > r_num,
+"<=" => l_num <= r_num,
+">=" => l_num >= r_num,
+_ => false,
+};
+} else {
+let l_str = left.to_string();
+let r_str = right.to_string();
+return match op {
+"==" => l_str == r_str,
+"!=" => l_str != r_str,
+_ => false,
+};
+}
+}
+eval_expr(cond, variables, functions, public_items).is_truthy()
+}
 fn execute_statement<'a>(
-    stmt: &'a [&'a str],
-    variables: &mut HashMap<&'a str, Value<'a>>,
-    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
-    public_items: &mut HashMap<String, Value<'a>>,
+stmt: &'a [&'a str],
+variables: &mut HashMap<&'a str, Value<'a>>,
+functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+public_items: &mut HashMap<String, Value<'a>>,
 ) -> Option<Value<'a>> {
-    if stmt.is_empty() {
-        return None;
-    }
-
-    let (is_public, decl) = match stmt[0] {
-        "public" => (true, &stmt[1..]),
-        "private" => (false, &stmt[1..]),
-        _ => (false, stmt),
-    };
-
-    if decl.is_empty() {
-        return None;
-    }
-
-    match decl[0] {
-        "return" => {
-            return Some(eval_expr(&decl[1..], variables, functions, public_items));
-        }
-        "let" | "const" => {
-            if decl.len() >= 4 && decl[2] == "=" {
-                let name = decl[1];
-                let value = eval_expr(&decl[3..], variables, functions, public_items);
-                if is_public {
-                    public_items.insert(name.to_string(), value.clone());
-                }
-                variables.insert(name, value);
-            }
-        }
-        "print" => {
-            let inside = extract_delimited_slice(decl, "(", ")");
-            let arg_slices = split_by_top_level_comma(inside);
-            for (idx, arg_slice) in arg_slices.iter().enumerate() {
-                if idx > 0 {
-                    print!(" ");
-                }
-                let val = eval_expr(arg_slice, variables, functions, public_items);
-                print!("{}", val);
-            }
-            println!();
-        }
-        first => {
-            // Standalone Object / Driver method call: `fs.write("a.txt", "hi");`
-            if decl.len() >= 5 && decl[1] == "." && decl[3] == "(" {
-                let method_name = decl[2];
-                let member_opt = if let Some(Value::Object(map)) = variables.get(first) {
-                    map.get(method_name).cloned()
-                } else {
-                    None
-                };
-
-                let inside = extract_delimited_slice(decl, "(", ")");
-                match member_opt {
-                    Some(Value::Func(func)) => {
-                        invoke_function_def(func, inside, variables, functions, public_items);
-                        return None;
-                    }
-                    Some(Value::NativeFn(native_fn)) => {
-                        invoke_native_fn(native_fn, inside, variables, functions, public_items);
-                        return None;
-                    }
-                    _ => {}
-                }
-            }
-
-            // Object dot assignment: `user.age = 2;`
-            if decl.len() >= 5 && decl[1] == "." && decl[3] == "=" {
-                let key = decl[2].to_string();
-                let new_val = eval_expr(&decl[4..], variables, functions, public_items);
-                if let Some(Value::Object(map)) = variables.get_mut(first) {
-                    map.insert(key, new_val);
-                }
-                return None;
-            }
-
-            // Bracket assignment: `arr[0] = 99;` or `user["age"] = 2;`
-            if decl.len() >= 6 && decl[1] == "[" {
-                if let Some(close_bracket) = decl.iter().position(|&t| t == "]") {
-                    if decl.get(close_bracket + 1) == Some(&"=") {
-                        let idx_val =
-                            eval_expr(&decl[2..close_bracket], variables, functions, public_items);
-                        let new_val =
-                            eval_expr(&decl[close_bracket + 2..], variables, functions, public_items);
-                        match variables.get_mut(first) {
-                            Some(Value::Array(items)) => {
-                                if let Some(n) = idx_val.as_number() {
-                                    if n >= 0.0 && (n as usize) < items.len() {
-                                        items[n as usize] = new_val;
-                                    }
-                                }
-                            }
-                            Some(Value::Object(map)) => {
-                                map.insert(idx_val.to_string(), new_val);
-                            }
-                            _ => {}
-                        }
-                        return None;
-                    }
-                }
-            }
-
-            // Array method: `arr.push(4);`
-            if decl.len() >= 5 && decl[1] == "." && decl[2] == "push" && decl[3] == "(" {
-                let inside = extract_delimited_slice(decl, "(", ")");
-                let new_val = eval_expr(inside, variables, functions, public_items);
-                if let Some(Value::Array(items)) = variables.get_mut(first) {
-                    items.push(new_val);
-                }
-                return None;
-            }
-
-            // Compound assignment: `+=`, `-=`, `*=`, `/=`
-            if decl.len() >= 3 && matches!(decl[1], "+=" | "-=" | "*=" | "/=") {
-                let op = decl[1];
-                let rhs = eval_expr(&decl[2..], variables, functions, public_items);
-
-                if let Some(current) = variables.get_mut(first) {
-                    if let (Some(l_num), Some(r_num)) = (current.as_number(), rhs.as_number()) {
-                        let next = match op {
-                            "+=" => l_num + r_num,
-                            "-=" => l_num - r_num,
-                            "*=" => l_num * r_num,
-                            "/=" => l_num / r_num,
-                            _ => l_num,
-                        };
-                        *current = Value::Number(next);
-                    } else if op == "+=" {
-                        let combined = format!("{}{}", current, rhs);
-                        *current = Value::Text(Cow::Owned(combined));
-                    }
-                }
-                return None;
-            }
-
-            // Variable reassignment: `x = x + 1;`
-            if decl.len() >= 3 && decl[1] == "=" {
-                let value = eval_expr(&decl[2..], variables, functions, public_items);
-                variables.insert(first, value);
-                return None;
-            }
-
-            // Increment / Decrement: `i++;` or `i--;`
-            if decl.len() == 2 && (decl[1] == "++" || decl[1] == "--") {
-                if let Some(Value::Number(num)) = variables.get_mut(first) {
-                    if decl[1] == "++" {
-                        *num += 1.0;
-                    } else {
-                        *num -= 1.0;
-                    }
-                }
-                return None;
-            }
-
-            // Standalone arrow function call: `greet("Myla");`
-            if decl.len() >= 3 && decl[1] == "(" {
-                if let Some(&func) = functions.get(first) {
-                    let inside = extract_delimited_slice(decl, "(", ")");
-                    invoke_function_def(func, inside, variables, functions, public_items);
-                    return None;
-                }
-            }
-
-            println!("Unknown command or function call: {}", first);
-        }
-    }
-
-    None
+if stmt.is_empty() {
+return None;
 }
-
+let (is_public, decl) = match stmt[0] {
+"public" => (true, &stmt[1..]),
+"private" => (false, &stmt[1..]),
+_ => (false, stmt),
+};
+if decl.is_empty() {
+return None;
+}
+match decl[0] {
+"return" => {
+return Some(eval_expr(&decl[1..], variables, functions, public_items));
+}
+"let" | "const" => {
+if decl.len() >= 4 && decl[2] == "=" {
+let name = decl[1];
+let value = eval_expr(&decl[3..], variables, functions, public_items);
+if is_public {
+public_items.insert(name.to_string(), value.clone());
+}
+variables.insert(name, value);
+}
+}
+"print" => {
+let inside = extract_delimited_slice(decl, "(", ")");
+let arg_slices = split_by_top_level_comma(inside);
+for (idx, arg_slice) in arg_slices.iter().enumerate() {
+if idx > 0 {
+print!(" ");
+}
+let val = eval_expr(arg_slice, variables, functions, public_items);
+print!("{}", val);
+}
+println!();
+}
+"import" => {
+let inside = extract_delimited_slice(decl, "(", ")");
+if !inside.is_empty() {
+let spec = eval_expr(inside, variables, functions, public_items).to_string();
+if load_external_driver(&spec).is_none() {
+run_module(&spec);
+}
+}
+}
+first => {
+// Standalone Object / Driver method call: fs.write("a.txt", "hi");
+if decl.len() >= 5 && decl[1] == "." && decl[3] == "(" {
+let method_name = decl[2];
+let member_opt = if let Some(Value::Object(map)) = variables.get(first) {
+map.get(method_name).cloned()
+} else {
+None
+};
+let inside = extract_delimited_slice(decl, "(", ")");
+match member_opt {
+Some(Value::Func(func)) => {
+invoke_function_def(func, inside, variables, functions, public_items);
+return None;
+}
+Some(Value::NativeFn(native_fn)) => {
+invoke_native_fn(native_fn, inside, variables, functions, public_items);
+return None;
+}
+_ => {}
+}
+}
+// Object dot assignment: user.age = 2;
+if decl.len() >= 5 && decl[1] == "." && decl[3] == "=" {
+let key = decl[2].to_string();
+let new_val = eval_expr(&decl[4..], variables, functions, public_items);
+if let Some(Value::Object(map)) = variables.get_mut(first) {
+map.insert(key, new_val);
+}
+return None;
+}
+// Bracket assignment: arr[0] = 99; or user["age"] = 2;
+if decl.len() >= 6 && decl[1] == "[" {
+if let Some(close_bracket) = decl.iter().position(|&t| t == "]") {
+if decl.get(close_bracket + 1) == Some(&"=") {
+let idx_val =
+eval_expr(&decl[2..close_bracket], variables, functions, public_items);
+let new_val =
+eval_expr(&decl[close_bracket + 2..], variables, functions, public_items);
+match variables.get_mut(first) {
+Some(Value::Array(items)) => {
+if let Some(n) = idx_val.as_number() {
+if n >= 0.0 && (n as usize) < items.len() {
+items[n as usize] = new_val;
+}
+}
+}
+Some(Value::Object(map)) => {
+map.insert(idx_val.to_string(), new_val);
+}
+_ => {}
+}
+return None;
+}
+}
+}
+// Array method: arr.push(4);
+if decl.len() >= 5 && decl[1] == "." && decl[2] == "push" && decl[3] == "(" {
+let inside = extract_delimited_slice(decl, "(", ")");
+let new_val = eval_expr(inside, variables, functions, public_items);
+if let Some(Value::Array(items)) = variables.get_mut(first) {
+items.push(new_val);
+}
+return None;
+}
+// Compound assignment: +=, -=, *=, /=
+if decl.len() >= 3 && matches!(decl[1], "+=" | "-=" | "*=" | "/=") {
+let op = decl[1];
+let rhs = eval_expr(&decl[2..], variables, functions, public_items);
+if let Some(current) = variables.get_mut(first) {
+if let (Some(l_num), Some(r_num)) = (current.as_number(), rhs.as_number()) {
+let next = match op {
+"+=" => l_num + r_num,
+"-=" => l_num - r_num,
+"*=" => l_num * r_num,
+"/=" => l_num / r_num,
+_ => l_num,
+};
+*current = Value::Number(next);
+} else if op == "+=" {
+let combined = format!("{}{}", current, rhs);
+*current = Value::Text(Cow::Owned(combined));
+}
+}
+return None;
+}
+// Variable reassignment: x = x + 1;
+if decl.len() >= 3 && decl[1] == "=" {
+let value = eval_expr(&decl[2..], variables, functions, public_items);
+variables.insert(first, value);
+return None;
+}
+// Increment / Decrement: i++; or i--;
+if decl.len() == 2 && (decl[1] == "++" || decl[1] == "--") {
+if let Some(Value::Number(num)) = variables.get_mut(first) {
+if decl[1] == "++" {
+*num += 1.0;
+} else {
+*num -= 1.0;
+}
+}
+return None;
+}
+// Standalone arrow function call: greet("Myla");
+if decl.len() >= 3 && decl[1] == "(" {
+if let Some(&func) = functions.get(first) {
+let inside = extract_delimited_slice(decl, "(", ")");
+invoke_function_def(func, inside, variables, functions, public_items);
+return None;
+}
+}
+println!("Unknown command or function call: {}", first);
+}
+}
+None
+}
 fn execute_block<'a>(
-    header: &'a [&'a str],
-    body: &'a [&'a str],
-    variables: &mut HashMap<&'a str, Value<'a>>,
-    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
-    public_items: &mut HashMap<String, Value<'a>>,
+header: &'a [&'a str],
+body: &'a [&'a str],
+variables: &mut HashMap<&'a str, Value<'a>>,
+functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+public_items: &mut HashMap<String, Value<'a>>,
 ) -> Option<Value<'a>> {
-    if header.is_empty() {
-        return None;
-    }
-
-    let (is_public, decl) = match header[0] {
-        "public" => (true, &header[1..]),
-        "private" => (false, &header[1..]),
-        _ => (false, header),
-    };
-
-    if decl.is_empty() {
-        return None;
-    }
-
-    match decl[0] {
-        "while" => {
-            let cond = extract_delimited_slice(decl, "(", ")");
-            let inner_braces = find_matched_braces(body).unwrap();
-            while eval_bool(cond, variables, functions, public_items) {
-                if let Some(ret) =
-                    interpret_module(body, &inner_braces, variables, functions, public_items)
-                {
-                    return Some(ret);
-                }
-            }
-        }
-        "for" => {
-            let inside = extract_delimited_slice(decl, "(", ")");
-            let parts: Vec<&[&'a str]> = inside.split(|&t| t == ";").collect();
-            if parts.len() == 3 {
-                execute_statement(parts[0], variables, functions, public_items);
-                let inner_braces = find_matched_braces(body).unwrap();
-                while eval_bool(parts[1], variables, functions, public_items) {
-                    if let Some(ret) =
-                        interpret_module(body, &inner_braces, variables, functions, public_items)
-                    {
-                        return Some(ret);
-                    }
-                    execute_statement(parts[2], variables, functions, public_items);
-                }
-            } else {
-                println!("Syntax error in 'for' header: expected 3 parts separated by ';'");
-            }
-        }
-        "const" | "let" => {
-            if decl.len() >= 4 && decl[2] == "=" && decl.last() == Some(&"=>") {
-                let inside = extract_delimited_slice(decl, "(", ")");
-                let params: Vec<&'a str> = split_by_top_level_comma(inside)
-                    .into_iter()
-                    .filter_map(|p| p.first().copied())
-                    .collect();
-                let params_slice: &'a [&'a str] = Box::leak(params.into_boxed_slice());
-                let func_def = FunctionDef {
-                    params: params_slice,
-                    body,
-                };
-                if is_public {
-                    public_items.insert(decl[1].to_string(), Value::Func(func_def));
-                }
-                functions.insert(decl[1], func_def);
-            } else {
-                println!("Unknown block: {:?}", header);
-            }
-        }
-        other => {
-            println!("Unknown block: {}", other);
-        }
-    }
-
-    None
+if header.is_empty() {
+return None;
 }
-
+let (is_public, decl) = match header[0] {
+"public" => (true, &header[1..]),
+"private" => (false, &header[1..]),
+_ => (false, header),
+};
+if decl.is_empty() {
+return None;
+}
+match decl[0] {
+"while" => {
+let cond = extract_delimited_slice(decl, "(", ")");
+let inner_braces = find_matched_braces(body).unwrap();
+while eval_bool(cond, variables, functions, public_items) {
+if let Some(ret) =
+interpret_module(body, &inner_braces, variables, functions, public_items)
+{
+return Some(ret);
+}
+}
+}
+"for" => {
+let inside = extract_delimited_slice(decl, "(", ")");
+let parts: Vec<&[&'a str]> = inside.split(|&t| t == ";").collect();
+if parts.len() == 3 {
+execute_statement(parts[0], variables, functions, public_items);
+let inner_braces = find_matched_braces(body).unwrap();
+while eval_bool(parts[1], variables, functions, public_items) {
+if let Some(ret) =
+interpret_module(body, &inner_braces, variables, functions, public_items)
+{
+return Some(ret);
+}
+execute_statement(parts[2], variables, functions, public_items);
+}
+} else {
+println!("Syntax error in 'for' header: expected 3 parts separated by ';'");
+}
+}
+"const" | "let" => {
+if decl.len() >= 4 && decl[2] == "=" && decl.last() == Some(&"=>") {
+let inside = extract_delimited_slice(decl, "(", ")");
+let params: Vec<&'a str> = split_by_top_level_comma(inside)
+.into_iter()
+.filter_map(|p| p.first().copied())
+.collect();
+let params_slice: &'a [&'a str] = Box::leak(params.into_boxed_slice());
+let func_def = FunctionDef {
+params: params_slice,
+body,
+};
+if is_public {
+public_items.insert(decl[1].to_string(), Value::Func(func_def));
+}
+functions.insert(decl[1], func_def);
+} else {
+println!("Unknown block: {:?}", header);
+}
+}
+other => {
+println!("Unknown block: {}", other);
+}
+}
+None
+}
 fn interpret_module<'a>(
-    tokens: &'a [&'a str],
-    brace_pairs: &HashMap<usize, usize>,
-    variables: &mut HashMap<&'a str, Value<'a>>,
-    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
-    public_items: &mut HashMap<String, Value<'a>>,
+tokens: &'a [&'a str],
+brace_pairs: &HashMap<usize, usize>,
+variables: &mut HashMap<&'a str, Value<'a>>,
+functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+public_items: &mut HashMap<String, Value<'a>>,
 ) -> Option<Value<'a>> {
-    let mut i = 0;
-    let mut start = 0;
-
-    while i < tokens.len() {
-        if tokens[i] == "(" || tokens[i] == "[" {
-            let (open_tok, close_tok) = if tokens[i] == "(" { ("(", ")") } else { ("[", "]") };
-            let mut depth = 1;
-            i += 1;
-            while i < tokens.len() && depth > 0 {
-                if tokens[i] == open_tok {
-                    depth += 1;
-                } else if tokens[i] == close_tok {
-                    depth -= 1;
-                }
-                i += 1;
-            }
-        } else if tokens[i] == ";" {
-            let stmt = &tokens[start..i];
-            if let Some(ret) = execute_statement(stmt, variables, functions, public_items) {
-                return Some(ret);
-            }
-            i += 1;
-            start = i;
-        } else if tokens[i] == "{" {
-            let close_idx = brace_pairs[&i];
-            let header = &tokens[start..i];
-
-            let is_object_literal = !matches!(header.first(), Some(&"for" | &"while" | &"if"))
-                && header.contains(&"=")
-                && header.last() != Some(&"=>");
-
-            if is_object_literal {
-                i = close_idx + 1;
-            } else {
-                let body = &tokens[i + 1..close_idx];
-
-                if header.first() == Some(&"if") {
-                    let mut executed = false;
-                    let cond = extract_delimited_slice(header, "(", ")");
-
-                    if eval_bool(cond, variables, functions, public_items) {
-                        executed = true;
-                        let inner_braces = find_matched_braces(body).unwrap();
-                        if let Some(ret) = interpret_module(
-                            body,
-                            &inner_braces,
-                            variables,
-                            functions,
-                            public_items,
-                        ) {
-                            return Some(ret);
-                        }
-                    }
-
-                    let mut cursor = close_idx + 1;
-                    while cursor < tokens.len() && tokens[cursor] == "else" {
-                        if tokens.get(cursor + 1) == Some(&"if") {
-                            let next_brace = tokens[cursor + 2..]
-                                .iter()
-                                .position(|&t| t == "{")
-                                .map(|offset| cursor + 2 + offset)
-                                .expect("Expected '{' after else if");
-                            let next_close = brace_pairs[&next_brace];
-
-                            if !executed {
-                                let elif_header = &tokens[cursor + 1..next_brace];
-                                let elif_cond = extract_delimited_slice(elif_header, "(", ")");
-                                if eval_bool(elif_cond, variables, functions, public_items) {
-                                    executed = true;
-                                    let elif_body = &tokens[next_brace + 1..next_close];
-                                    let inner_braces = find_matched_braces(elif_body).unwrap();
-                                    if let Some(ret) = interpret_module(
-                                        elif_body,
-                                        &inner_braces,
-                                        variables,
-                                        functions,
-                                        public_items,
-                                    ) {
-                                        return Some(ret);
-                                    }
-                                }
-                            }
-                            cursor = next_close + 1;
-                        } else if tokens.get(cursor + 1) == Some(&"{") {
-                            let else_brace = cursor + 1;
-                            let else_close = brace_pairs[&else_brace];
-                            if !executed {
-                                let else_body = &tokens[else_brace + 1..else_close];
-                                let inner_braces = find_matched_braces(else_body).unwrap();
-                                if let Some(ret) = interpret_module(
-                                    else_body,
-                                    &inner_braces,
-                                    variables,
-                                    functions,
-                                    public_items,
-                                ) {
-                                    return Some(ret);
-                                }
-                            }
-                            cursor = else_close + 1;
-                            break;
-                        } else {
-                            break;
-                        }
-                    }
-
-                    i = cursor;
-                    start = i;
-                } else {
-                    if let Some(ret) = execute_block(header, body, variables, functions, public_items) {
-                        return Some(ret);
-                    }
-
-                    i = close_idx + 1;
-                    if i < tokens.len() && tokens[i] == ";" {
-                        i += 1;
-                    }
-                    start = i;
-                }
-            }
-        } else {
-            i += 1;
-        }
-    }
-
-    None
+let mut i = 0;
+let mut start = 0;
+while i < tokens.len() {
+if tokens[i] == "(" || tokens[i] == "[" {
+let (open_tok, close_tok) = if tokens[i] == "(" { ("(", ")") } else { ("[", "]") };
+let mut depth = 1;
+i += 1;
+while i < tokens.len() && depth > 0 {
+if tokens[i] == open_tok {
+depth += 1;
+} else if tokens[i] == close_tok {
+depth -= 1;
 }
-
+i += 1;
+}
+} else if tokens[i] == ";" {
+let stmt = &tokens[start..i];
+if let Some(ret) = execute_statement(stmt, variables, functions, public_items) {
+return Some(ret);
+}
+i += 1;
+start = i;
+} else if tokens[i] == "{" {
+let close_idx = brace_pairs[&i];
+let header = &tokens[start..i];
+let is_object_literal = !matches!(header.first(), Some(&"for" | &"while" | &"if"))
+&& header.contains(&"=")
+&& header.last() != Some(&"=>");
+if is_object_literal {
+i = close_idx + 1;
+} else {
+let body = &tokens[i + 1..close_idx];
+if header.first() == Some(&"if") {
+let mut executed = false;
+let cond = extract_delimited_slice(header, "(", ")");
+if eval_bool(cond, variables, functions, public_items) {
+executed = true;
+let inner_braces = find_matched_braces(body).unwrap();
+if let Some(ret) = interpret_module(
+body,
+&inner_braces,
+variables,
+functions,
+public_items,
+) {
+return Some(ret);
+}
+}
+let mut cursor = close_idx + 1;
+while cursor < tokens.len() && tokens[cursor] == "else" {
+if tokens.get(cursor + 1) == Some(&"if") {
+let next_brace = tokens[cursor + 2..]
+.iter()
+.position(|&t| t == "{")
+.map(|offset| cursor + 2 + offset)
+.expect("Expected '{' after else if");
+let next_close = brace_pairs[&next_brace];
+if !executed {
+let elif_header = &tokens[cursor + 1..next_brace];
+let elif_cond = extract_delimited_slice(elif_header, "(", ")");
+if eval_bool(elif_cond, variables, functions, public_items) {
+executed = true;
+let elif_body = &tokens[next_brace + 1..next_close];
+let inner_braces = find_matched_braces(elif_body).unwrap();
+if let Some(ret) = interpret_module(
+elif_body,
+&inner_braces,
+variables,
+functions,
+public_items,
+) {
+return Some(ret);
+}
+}
+}
+cursor = next_close + 1;
+} else if tokens.get(cursor + 1) == Some(&"{") {
+let else_brace = cursor + 1;
+let else_close = brace_pairs[&else_brace];
+if !executed {
+let else_body = &tokens[else_brace + 1..else_close];
+let inner_braces = find_matched_braces(else_body).unwrap();
+if let Some(ret) = interpret_module(
+else_body,
+&inner_braces,
+variables,
+functions,
+public_items,
+) {
+return Some(ret);
+}
+}
+cursor = else_close + 1;
+break;
+} else {
+break;
+}
+}
+i = cursor;
+start = i;
+} else {
+if let Some(ret) = execute_block(header, body, variables, functions, public_items) {
+return Some(ret);
+}
+i = close_idx + 1;
+if i < tokens.len() && tokens[i] == ";" {
+i += 1;
+}
+start = i;
+}
+}
+} else {
+i += 1;
+}
+}
+None
+}
 pub fn interpret<'a>(
-    tokens: &'a [&'a str],
-    brace_pairs: &HashMap<usize, usize>,
-    variables: &mut HashMap<&'a str, Value<'a>>,
-    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+tokens: &'a [&'a str],
+brace_pairs: &HashMap<usize, usize>,
+variables: &mut HashMap<&'a str, Value<'a>>,
+functions: &mut HashMap<&'a str, FunctionDef<'a>>,
 ) -> Option<Value<'a>> {
-    let mut public_items = HashMap::new();
-    interpret_module(tokens, brace_pairs, variables, functions, &mut public_items)
+let mut public_items = HashMap::new();
+interpret_module(tokens, brace_pairs, variables, functions, &mut public_items)
 }

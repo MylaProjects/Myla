@@ -1,12 +1,15 @@
 [package]
 name = "myla"
-version = "0.1.0"
-edition = "2024"
+version = "0.3.0"
+edition = "2021"
+
+[lib]
+name = "myla"
+path = "src/lib.rs"
 
 [[bin]]
 name = "myla"
 path = "src/main.rs"
-[[bin]]
-name = "calvin"
-path = "src/calvin.rs"
+
 [dependencies]
+libloading = "0.8"
