@@ -204,11 +204,12 @@ impl<'a> AstCompiler<'a> {
                                     .position(|&t| t == "{")
                                     .map(|off| cursor + 2 + off)
                                     .expect("Expected '{' after else if");
-                                let next_close = brace_pairs[&(base_offset + next_brace)] - base_offset;
+                                let next_close =
+                                    brace_pairs[&(base_offset + next_brace)] - base_offset;
 
                                 let elif_header = &tokens[cursor + 1..next_brace];
-                                let elif_cond =
-                                    self.compile_expr(extract_delimited_slice(elif_header, "(", ")"));
+                                let elif_cond = self
+                                    .compile_expr(extract_delimited_slice(elif_header, "(", ")"));
                                 let elif_body = self.compile_slice(
                                     &tokens[next_brace + 1..next_close],
                                     base_offset + next_brace + 1,
@@ -218,7 +219,8 @@ impl<'a> AstCompiler<'a> {
                                 cursor = next_close + 1;
                             } else if tokens.get(cursor + 1) == Some(&"{") {
                                 let else_brace = cursor + 1;
-                                let else_close = brace_pairs[&(base_offset + else_brace)] - base_offset;
+                                let else_close =
+                                    brace_pairs[&(base_offset + else_brace)] - base_offset;
                                 let else_body = self.compile_slice(
                                     &tokens[else_brace + 1..else_close],
                                     base_offset + else_brace + 1,
@@ -306,8 +308,9 @@ impl<'a> AstCompiler<'a> {
             first => {
                 // `obj.method(args)`
                 if decl.len() >= 5 && decl.get(1) == Some(&".") && decl.get(3) == Some(&"(") {
-                    let method_name = decl[2];
 
+let method_name = decl[2];
+let inside = extract_delimited_slice(decl, "(", ")");
 if method_name == "push" {
 let arr_slot = self.get_or_alloc_slot(first);
 let arg_expr = self.compile_expr(inside);
@@ -439,11 +442,12 @@ None
 if decl.len() >= 4 && decl.get(2) == Some(&"=") && decl.last() == Some(&"=>") {
 let name = decl[1];
 let inside = extract_delimited_slice(decl, "(", ")");
-let param_slots: Vec = split_by_top_level_comma(inside)
-.into_iter()
-.filter_map(|p| p.first().copied())
-.map(|param_name| self.get_or_alloc_slot(param_name))
-.collect();
+let mut param_slots = Vec::new();
+for p in split_by_top_level_comma(inside) {
+if let Some(&param_name) = p.first() {
+param_slots.push(self.get_or_alloc_slot(param_name));
+}
+}
 let body = self.compile_slice(body_slice, body_offset, brace_pairs);
 Some(Stmt::FuncDecl {
 name,
@@ -472,9 +476,7 @@ if expr.first() == Some(&"!") {
 return Expr::UnaryNot(Box::new(self.compile_expr(&expr[1..])));
 }
 // Lowest precedence: comparisons
-if let Some(op_idx) =
-find_top_level_op(expr, &["==", "!=", "<", ">", "<=", ">="])
-{
+if let Some(op_idx) = find_top_level_op(expr, &["==", "!=", "<", ">", "<=", ">="]) {
 if op_idx > 0 && op_idx + 1 < expr.len() {
 let op = match expr[op_idx] {
 "==" => BinOp::Eq,
@@ -602,7 +604,8 @@ return Expr::Bool(false);
 if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
 return Expr::Text(&token[1..token.len() - 1]);
 }
-if let Ok(num) = token.parse::() {
+let parsed_num: Result<f64, _> = token.parse();
+if let Ok(num) = parsed_num {
 return Expr::Number(num);
 }
 let slot = self.get_or_alloc_slot(token);

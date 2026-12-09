@@ -19,28 +19,46 @@ pub trait MylaDriver {
 // 1. Built-in `math` Driver
 // ==========================================
 fn math_sqrt<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let n = args.first().and_then(|v| v.as_number()).ok_or("math.sqrt expects a number")?;
+    let n = args
+        .first()
+        .and_then(|v| v.as_number())
+        .ok_or("math.sqrt expects a number")?;
     Ok(Value::Number(n.sqrt()))
 }
 
 fn math_pow<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let base = args.first().and_then(|v| v.as_number()).ok_or("math.pow expects (base, exp)")?;
-    let exp = args.get(1).and_then(|v| v.as_number()).ok_or("math.pow expects (base, exp)")?;
+    let base = args
+        .first()
+        .and_then(|v| v.as_number())
+        .ok_or("math.pow expects (base, exp)")?;
+    let exp = args
+        .get(1)
+        .and_then(|v| v.as_number())
+        .ok_or("math.pow expects (base, exp)")?;
     Ok(Value::Number(base.powf(exp)))
 }
 
 fn math_abs<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let n = args.first().and_then(|v| v.as_number()).ok_or("math.abs expects a number")?;
+    let n = args
+        .first()
+        .and_then(|v| v.as_number())
+        .ok_or("math.abs expects a number")?;
     Ok(Value::Number(n.abs()))
 }
 
 fn math_floor<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let n = args.first().and_then(|v| v.as_number()).ok_or("math.floor expects a number")?;
+    let n = args
+        .first()
+        .and_then(|v| v.as_number())
+        .ok_or("math.floor expects a number")?;
     Ok(Value::Number(n.floor()))
 }
 
 fn math_ceil<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let n = args.first().and_then(|v| v.as_number()).ok_or("math.ceil expects a number")?;
+    let n = args
+        .first()
+        .and_then(|v| v.as_number())
+        .ok_or("math.ceil expects a number")?;
     Ok(Value::Number(n.ceil()))
 }
 
@@ -60,25 +78,41 @@ fn build_math_driver<'a>() -> HashMap<String, Value<'a>> {
 // 2. Built-in `fs` (File System) Driver
 // ==========================================
 fn fs_read<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let path = args.first().ok_or("fs.read expects a file path")?.to_string();
-    let content = fs::read_to_string(&path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+    let path = args
+        .first()
+        .ok_or("fs.read expects a file path")?
+        .to_string();
+    let content =
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
     Ok(Value::Text(Cow::Owned(content)))
 }
 
 fn fs_write<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let path = args.first().ok_or("fs.write expects (path, content)")?.to_string();
-    let content = args.get(1).ok_or("fs.write expects (path, content)")?.to_string();
+    let path = args
+        .first()
+        .ok_or("fs.write expects (path, content)")?
+        .to_string();
+    let content = args
+        .get(1)
+        .ok_or("fs.write expects (path, content)")?
+        .to_string();
     fs::write(&path, content).map_err(|e| format!("Failed to write '{}': {}", path, e))?;
     Ok(Value::Bool(true))
 }
 
 fn fs_exists<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let path = args.first().ok_or("fs.exists expects a path")?.to_string();
+    let path = args
+        .first()
+        .ok_or("fs.exists expects a path")?
+        .to_string();
     Ok(Value::Bool(std::path::Path::new(&path).exists()))
 }
 
 fn fs_remove<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let path = args.first().ok_or("fs.remove expects a file path")?.to_string();
+    let path = args
+        .first()
+        .ok_or("fs.remove expects a file path")?
+        .to_string();
     fs::remove_file(&path).map_err(|e| format!("Failed to remove '{}': {}", path, e))?;
     Ok(Value::Bool(true))
 }
@@ -96,7 +130,10 @@ fn build_fs_driver<'a>() -> HashMap<String, Value<'a>> {
 // 3. Built-in `sys` (System & Env) Driver
 // ==========================================
 fn sys_env<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let key = args.first().ok_or("sys.env expects a variable name")?.to_string();
+    let key = args
+        .first()
+        .ok_or("sys.env expects a variable name")?
+        .to_string();
     Ok(Value::Text(Cow::Owned(env::var(&key).unwrap_or_default())))
 }
 
@@ -119,7 +156,10 @@ fn sys_now<'a>(_args: &[Value<'a>]) -> Result<Value<'a>, String> {
 fn build_sys_driver<'a>() -> HashMap<String, Value<'a>> {
     let mut m = HashMap::new();
     m.insert("os".to_string(), Value::Text(Cow::Borrowed(env::consts::OS)));
-    m.insert("arch".to_string(), Value::Text(Cow::Borrowed(env::consts::ARCH)));
+    m.insert(
+        "arch".to_string(),
+        Value::Text(Cow::Borrowed(env::consts::ARCH)),
+    );
     m.insert("env".to_string(), Value::NativeFn(sys_env));
     m.insert("cwd".to_string(), Value::NativeFn(sys_cwd));
     m.insert("now".to_string(), Value::NativeFn(sys_now));
@@ -127,10 +167,11 @@ fn build_sys_driver<'a>() -> HashMap<String, Value<'a>> {
 }
 
 // ==========================================
-// Built-in `json` Driver
+// 4. Built-in `json` Driver
 // ==========================================
 fn value_to_json<'a>(val: &Value<'a>) -> String {
     match val {
+        Value::Undefined => "null".to_string(),
         Value::Number(n) => {
             if n.fract() == 0.0 {
                 format!("{}", *n as i64)
@@ -264,85 +305,81 @@ impl JsonParser {
         let mut items = Vec::new();
         self.skip_ws();
         if self.chars.get(self.pos) == Some(&']') {
-            self.pos += 1;
-            return Ok(Value::Array(items));
-        }
-        loop {
-            items.push(self.parse_value()?);
-            self.skip_ws();
-            match self.chars.get(self.pos) {
-                Some(&',') => self.pos += 1,
-                Some(&']') => {
-                    self.pos += 1;
-                    return Ok(Value::Array(items));
-                }
-                _ => return Err("Expected ',' or ']' in JSON array".to_string()),
-            }
-        }
-    }
 
-    fn parse_object<'a>(&mut self) -> Result<Value<'a>, String> {
-        self.pos += 1;
-        let mut map = HashMap::new();
-        self.skip_ws();
-        if self.chars.get(self.pos) == Some(&'}') {
-            self.pos += 1;
-            return Ok(Value::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            if self.chars.get(self.pos) != Some(&'"') {
-                return Err("Expected string key in JSON object".to_string());
-            }
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.chars.get(self.pos) != Some(&':') {
-                return Err("Expected ':' after JSON key".to_string());
-            }
-            self.pos += 1;
-            let val = self.parse_value()?;
-            map.insert(key, val);
-            self.skip_ws();
-            match self.chars.get(self.pos) {
-                Some(&',') => self.pos += 1,
-                Some(&'}') => {
-                    self.pos += 1;
-                    return Ok(Value::Object(map));
-                }
-                _ => return Err("Expected ',' or '}' in JSON object".to_string()),
-            }
-        }
-    }
+self.pos += 1;
+return Ok(Value::Array(items));
 }
-
+loop {
+items.push(self.parse_value()?);
+self.skip_ws();
+match self.chars.get(self.pos) {
+Some(&',') => self.pos += 1,
+Some(&']') => {
+self.pos += 1;
+return Ok(Value::Array(items));
+}
+_ => return Err("Expected ',' or ']' in JSON array".to_string()),
+}
+}
+}
+fn parse_object<'a>(&mut self) -> Result<Value<'a>, String> {
+self.pos += 1;
+let mut map = HashMap::new();
+self.skip_ws();
+if self.chars.get(self.pos) == Some(&'}') {
+self.pos += 1;
+return Ok(Value::Object(map));
+}
+loop {
+self.skip_ws();
+if self.chars.get(self.pos) != Some(&'"') {
+return Err("Expected string key in JSON object".to_string());
+}
+let key = self.parse_string()?;
+self.skip_ws();
+if self.chars.get(self.pos) != Some(&':') {
+return Err("Expected ':' after JSON key".to_string());
+}
+self.pos += 1;
+let val = self.parse_value()?;
+map.insert(key, val);
+self.skip_ws();
+match self.chars.get(self.pos) {
+Some(&',') => self.pos += 1,
+Some(&'}') => {
+self.pos += 1;
+return Ok(Value::Object(map));
+}
+_ => return Err("Expected ',' or '}' in JSON object".to_string()),
+}
+}
+}
+}
 fn json_stringify<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let val = args.first().ok_or("json.stringify expects a value")?;
-    Ok(Value::Text(Cow::Owned(value_to_json(val))))
+let val = args.first().ok_or("json.stringify expects a value")?;
+Ok(Value::Text(Cow::Owned(value_to_json(val))))
 }
-
 fn json_parse<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
-    let raw = args
-        .first()
-        .ok_or("json.parse expects a JSON string")?
-        .to_string();
-    let mut parser = JsonParser::new(&raw);
-    parser.parse_value()
+let raw = args
+.first()
+.ok_or("json.parse expects a JSON string")?
+.to_string();
+let mut parser = JsonParser::new(&raw);
+parser.parse_value()
 }
-
 fn build_json_driver<'a>() -> HashMap<String, Value<'a>> {
-    let mut m = HashMap::new();
-    m.insert("stringify".to_string(), Value::NativeFn(json_stringify));
-    m.insert("parse".to_string(), Value::NativeFn(json_parse));
-    m
+let mut m = HashMap::new();
+m.insert("stringify".to_string(), Value::NativeFn(json_stringify));
+m.insert("parse".to_string(), Value::NativeFn(json_parse));
+m
 }
-
 /// Safe driver loader: resolves built-in safe drivers by name.
 pub fn load_external_driver<'a>(name: &str) -> Option<HashMap<String, Value<'a>>> {
-    match name {
-        "math" => Some(build_math_driver()),
-        "fs" => Some(build_fs_driver()),
-        "sys" => Some(build_sys_driver()),
-        "json" => Some(build_json_driver()),
-        _ => None,
-    }
+match name {
+"math" => Some(build_math_driver()),
+"fs" => Some(build_fs_driver()),
+"sys" => Some(build_sys_driver()),
+"json" => Some(build_json_driver()),
+_ => None,
+}
 }
