@@ -126,12 +126,223 @@ fn build_sys_driver<'a>() -> HashMap<String, Value<'a>> {
     m
 }
 
+// ==========================================
+// Built-in `json` Driver
+// ==========================================
+fn value_to_json<'a>(val: &Value<'a>) -> String {
+    match val {
+        Value::Number(n) => {
+            if n.fract() == 0.0 {
+                format!("{}", *n as i64)
+            } else {
+                format!("{}", n)
+            }
+        }
+        Value::Bool(b) => b.to_string(),
+        Value::Text(s) => {
+            let escaped = s
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+                .replace('\r', "\\r")
+                .replace('\t', "\\t");
+            format!("\"{}\"", escaped)
+        }
+        Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(value_to_json).collect();
+            format!("[{}]", inner.join(","))
+        }
+        Value::Object(map) => {
+            let inner: Vec<String> = map
+                .iter()
+                .map(|(k, v)| format!("\"{}\":{}", k.replace('"', "\\\""), value_to_json(v)))
+                .collect();
+            format!("{{{}}}", inner.join(","))
+        }
+        Value::Func(_) | Value::NativeFn(_) => "\"[Function]\"".to_string(),
+    }
+}
+
+struct JsonParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl JsonParser {
+    fn new(input: &str) -> Self {
+        Self {
+            chars: input.chars().collect(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.chars.len() && self.chars[self.pos].is_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_value<'a>(&mut self) -> Result<Value<'a>, String> {
+        self.skip_ws();
+        let ch = *self.chars.get(self.pos).ok_or("Unexpected end of JSON")?;
+        match ch {
+            '"' => Ok(Value::Text(Cow::Owned(self.parse_string()?))),
+            '{' => self.parse_object(),
+            '[' => self.parse_array(),
+            't' => {
+                self.expect_literal("true")?;
+                Ok(Value::Bool(true))
+            }
+            'f' => {
+                self.expect_literal("false")?;
+                Ok(Value::Bool(false))
+            }
+            'n' => {
+                self.expect_literal("null")?;
+                Ok(Value::Text(Cow::Borrowed("null")))
+            }
+            c if c.is_ascii_digit() || c == '-' => self.parse_number(),
+            other => Err(format!("Unexpected JSON token '{}'", other)),
+        }
+    }
+
+    fn expect_literal(&mut self, lit: &str) -> Result<(), String> {
+        for expected in lit.chars() {
+            if self.chars.get(self.pos) != Some(&expected) {
+                return Err(format!("Expected '{}'", lit));
+            }
+            self.pos += 1;
+        }
+        Ok(())
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.chars.len() {
+            let ch = self.chars[self.pos];
+            self.pos += 1;
+            if ch == '"' {
+                return Ok(out);
+            }
+            if ch == '\\' {
+                let esc = *self.chars.get(self.pos).ok_or("Unterminated escape")?;
+                self.pos += 1;
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => out.push(other),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        Err("Unterminated JSON string".to_string())
+    }
+
+    fn parse_number<'a>(&mut self) -> Result<Value<'a>, String> {
+        let start = self.pos;
+        while self.pos < self.chars.len()
+            && (self.chars[self.pos].is_ascii_digit()
+                || matches!(self.chars[self.pos], '-' | '+' | '.' | 'e' | 'E'))
+        {
+            self.pos += 1;
+        }
+        let num_str: String = self.chars[start..self.pos].iter().collect();
+        let num: f64 = num_str
+            .parse()
+            .map_err(|_| format!("Invalid JSON number '{}'", num_str))?;
+        Ok(Value::Number(num))
+    }
+
+    fn parse_array<'a>(&mut self) -> Result<Value<'a>, String> {
+        self.pos += 1;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.chars.get(self.pos) == Some(&']') {
+            self.pos += 1;
+            return Ok(Value::Array(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.chars.get(self.pos) {
+                Some(&',') => self.pos += 1,
+                Some(&']') => {
+                    self.pos += 1;
+                    return Ok(Value::Array(items));
+                }
+                _ => return Err("Expected ',' or ']' in JSON array".to_string()),
+            }
+        }
+    }
+
+    fn parse_object<'a>(&mut self) -> Result<Value<'a>, String> {
+        self.pos += 1;
+        let mut map = HashMap::new();
+        self.skip_ws();
+        if self.chars.get(self.pos) == Some(&'}') {
+            self.pos += 1;
+            return Ok(Value::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            if self.chars.get(self.pos) != Some(&'"') {
+                return Err("Expected string key in JSON object".to_string());
+            }
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.chars.get(self.pos) != Some(&':') {
+                return Err("Expected ':' after JSON key".to_string());
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.chars.get(self.pos) {
+                Some(&',') => self.pos += 1,
+                Some(&'}') => {
+                    self.pos += 1;
+                    return Ok(Value::Object(map));
+                }
+                _ => return Err("Expected ',' or '}' in JSON object".to_string()),
+            }
+        }
+    }
+}
+
+fn json_stringify<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
+    let val = args.first().ok_or("json.stringify expects a value")?;
+    Ok(Value::Text(Cow::Owned(value_to_json(val))))
+}
+
+fn json_parse<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
+    let raw = args
+        .first()
+        .ok_or("json.parse expects a JSON string")?
+        .to_string();
+    let mut parser = JsonParser::new(&raw);
+    parser.parse_value()
+}
+
+fn build_json_driver<'a>() -> HashMap<String, Value<'a>> {
+    let mut m = HashMap::new();
+    m.insert("stringify".to_string(), Value::NativeFn(json_stringify));
+    m.insert("parse".to_string(), Value::NativeFn(json_parse));
+    m
+}
+
 /// Safe driver loader: resolves built-in safe drivers by name.
 pub fn load_external_driver<'a>(name: &str) -> Option<HashMap<String, Value<'a>>> {
     match name {
         "math" => Some(build_math_driver()),
         "fs" => Some(build_fs_driver()),
         "sys" => Some(build_sys_driver()),
+        "json" => Some(build_json_driver()),
         _ => None,
     }
 }

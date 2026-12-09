@@ -1,63 +1,11 @@
-// ==========================================
-// 1. VARIABLES & COMPOUND ASSIGNMENTS
-// ==========================================
-let score = 10;
-score += 15;
-score *= 2;
-score -= 5;
-print("Score:", score); // 45
+const math = import("math");
+const fs = import("fs");
+const sys = import("sys");
 
-let greeting = "Hello";
-greeting += " Myla!";
-print(greeting); // Hello Myla!
+print("OS:", sys.os, "CWD:", sys.cwd());
+print("Hypotenuse:", math.sqrt(math.pow(3, 2) + math.pow(4, 2)));
 
-// ==========================================
-// 2. CONDITIONALS (if / else if / else)
-// ==========================================
-if (score > 100) {
-    print("Rank: S");
-} else if (score == 45) {
-    print("Rank: A (Exact 45!)");
-} else {
-    print("Rank: B");
-}
-
-// ==========================================
-// 3. ARRAYS ([...], indexing, .push(), .length)
-// ==========================================
-let nums = [10, 20, 30];
-
-nums.push(40);
-nums[0] = 99;
-print("Array:", nums, "| Length:", nums.length);
-
-for (let i = 0; i < nums.length; i++) {
-    print("nums[" + i + "] =", nums[i]);
-}
-
-// ==========================================
-// 4. OBJECTS ({ key: val }, dot & bracket access)
-// ==========================================
-let lang = {
-    name: "Myla",
-    version: 0.1,
-    fast: true
-};
-
-lang.version = 0.2;
-lang.builtWith = "Rust";
-print("Language:", lang.name, lang["version"], "built with", lang.builtWith);
-
-// ==========================================
-// 5. WHILE LOOP & ARROW FUNCTIONS WITH RETURN
-// ==========================================
-const calculateBonus = (base, multiplier) => {
-    return (base + 5) * multiplier;
-};
-
-let count = 1;
-while (count <= 3) {
-    let bonus = calculateBonus(count, 10);
-    print("Loop", count, "-> Bonus:", bonus);
-    count++;
+fs.write("hello.txt", "Saved safely from Myla!");
+if (fs.exists("hello.txt")) {
+    print("File contents:", fs.read("hello.txt"));
 }
