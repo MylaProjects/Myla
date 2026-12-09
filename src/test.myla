@@ -1,11 +1,14 @@
-const math = import("math");
-const fs = import("fs");
 const sys = import("sys");
+const start = sys.now();
 
-print("OS:", sys.os, "CWD:", sys.cwd());
-print("Hypotenuse:", math.sqrt(math.pow(3, 2) + math.pow(4, 2)));
-
-fs.write("hello.txt", "Saved safely from Myla!");
-if (fs.exists("hello.txt")) {
-    print("File contents:", fs.read("hello.txt"));
+let sum = 0;
+const arr = [];
+for (let i = 0; i < 100000; i++) {
+    sum += i * 2;
+    if (i < 1000) {
+        arr.push(i);
+    }
 }
+
+const elapsed = sys.now() - start;
+print("Myla sum:", sum, "len:", arr.length, "internal_sec:", elapsed);
