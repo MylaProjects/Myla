@@ -84,6 +84,13 @@ pub enum Stmt<'a> {
         step: Option<Box<Stmt<'a>>>,
         body: Vec<Stmt<'a>>,
     },
+    ForRange {
+        slot: usize,
+        start: Expr<'a>,
+        end: Expr<'a>,
+        inclusive: bool,
+        body: Vec<Stmt<'a>>,
+    },
     FuncDecl {
         name: &'a str,
         is_public: bool,
@@ -306,9 +313,8 @@ impl<'a> AstCompiler<'a> {
                 Some(Stmt::ImportStmt(self.compile_expr(inside)))
             }
             first => {
-                // `obj.method(args)`
-                if decl.len() >= 5 && decl.get(1) == Some(&".") && decl.get(3) == Some(&"(") {
 
+if decl.len() >= 5 && decl.get(1) == Some(&".") && decl.get(3) == Some(&"(") {
 let method_name = decl[2];
 let inside = extract_delimited_slice(decl, "(", ")");
 if method_name == "push" {
@@ -330,7 +336,6 @@ method_name,
 args,
 )));
 }
-// obj.key = val
 if decl.len() >= 5 && decl.get(1) == Some(&".") && decl.get(3) == Some(&"=") {
 let obj_slot = self.get_or_alloc_slot(first);
 let key = decl[2];
@@ -341,7 +346,6 @@ key,
 expr,
 });
 }
-// arr[idx] = val
 if decl.len() >= 6 && decl.get(1) == Some(&"[") {
 if let Some(close_bracket) = decl.iter().position(|&t| t == "]") {
 if decl.get(close_bracket + 1) == Some(&"=") {
@@ -356,7 +360,6 @@ expr,
 }
 }
 }
-// Compound assignment: +=, -=, *=, /=
 if decl.len() >= 3
 && matches!(decl.get(1).copied().unwrap_or(""), "+=" | "-=" | "=" | "/=")
 {
@@ -371,19 +374,16 @@ _ => BinOp::Add,
 let expr = self.compile_expr(&decl[2..]);
 return Some(Stmt::CompoundAssign { slot, op, expr });
 }
-// Reassignment: x = expr
 if decl.len() >= 3 && decl.get(1) == Some(&"=") {
 let slot = self.get_or_alloc_slot(first);
 let expr = self.compile_expr(&decl[2..]);
 return Some(Stmt::Assign { slot, expr });
 }
-// Increment / Decrement: i++ or i--
 if decl.len() == 2 && matches!(decl.get(1).copied().unwrap_or(""), "++" | "--") {
 let slot = self.get_or_alloc_slot(first);
 let delta = if decl[1] == "++" { 1.0 } else { -1.0 };
 return Some(Stmt::IncDec { slot, delta });
 }
-// Standalone function call: greet("Myla")
 if decl.len() >= 3 && decl.get(1) == Some(&"(") {
 let inside = extract_delimited_slice(decl, "(", ")");
 let args = split_by_top_level_comma(inside)
@@ -424,14 +424,44 @@ Some(Stmt::While { cond, body })
 let inside = extract_delimited_slice(decl, "(", ")");
 let parts: Vec<&[&'a str]> = inside.split(|&t| t == ";").collect();
 if parts.len() == 3 {
-let init = self.compile_statement(parts[0]).map(Box::new);
+let init_stmt = self.compile_statement(parts[0]);
 let cond = self.compile_expr(parts[1]);
-let step = self.compile_statement(parts[2]).map(Box::new);
+let step_stmt = self.compile_statement(parts[2]);
 let body = self.compile_slice(body_slice, body_offset, brace_pairs);
+// Fast-path specialization: for (let i = start; i < end; i++)
+if let (
+Some(Stmt::Let {
+slot: init_slot,
+is_public: false,
+expr: start_expr,
+..
+}),
+Expr::Binary(lhs, op @ (BinOp::Lt | BinOp::Lte), end_expr),
+Some(Stmt::IncDec {
+slot: step_slot,
+delta,
+}),
+) = (&init_stmt, &cond, &step_stmt)
+{
+if let Expr::Var(cond_slot) = **lhs {
+if *init_slot == cond_slot
+&& *init_slot == *step_slot
+&& *delta == 1.0
+{
+return Some(Stmt::ForRange {
+slot: *init_slot,
+start: start_expr.clone(),
+end: (**end_expr).clone(),
+inclusive: *op == BinOp::Lte,
+body,
+});
+}
+}
+}
 Some(Stmt::For {
-init,
+init: init_stmt.map(Box::new),
 cond,
-step,
+step: step_stmt.map(Box::new),
 body,
 })
 } else {
@@ -475,7 +505,6 @@ return self.compile_expr(&expr[1..expr.len() - 1]);
 if expr.first() == Some(&"!") {
 return Expr::UnaryNot(Box::new(self.compile_expr(&expr[1..])));
 }
-// Lowest precedence: comparisons
 if let Some(op_idx) = find_top_level_op(expr, &["==", "!=", "<", ">", "<=", ">="]) {
 if op_idx > 0 && op_idx + 1 < expr.len() {
 let op = match expr[op_idx] {
@@ -494,7 +523,6 @@ Box::new(self.compile_expr(&expr[op_idx + 1..])),
 );
 }
 }
-// Addition / Subtraction
 if let Some(op_idx) = find_top_level_op(expr, &["+", "-"]) {
 if op_idx > 0 && op_idx + 1 < expr.len() {
 let op = if expr[op_idx] == "+" {
@@ -509,7 +537,6 @@ Box::new(self.compile_expr(&expr[op_idx + 1..])),
 );
 }
 }
-// Multiplication / Division
 if let Some(op_idx) = find_top_level_op(expr, &["", "/"]) {
 if op_idx > 0 && op_idx + 1 < expr.len() {
 let op = if expr[op_idx] == "" {
@@ -524,7 +551,6 @@ Box::new(self.compile_expr(&expr[op_idx + 1..])),
 );
 }
 }
-// import(...)
 if expr.len() >= 3
 && expr.first() == Some(&"import")
 && expr.get(1) == Some(&"(")
@@ -533,7 +559,6 @@ if expr.len() >= 3
 let inside = extract_delimited_slice(expr, "(", ")");
 return Expr::Import(Box::new(self.compile_expr(inside)));
 }
-// Method call: obj.method(args)
 if expr.len() >= 5
 && expr.get(1) == Some(&".")
 && expr.get(3) == Some(&"(")
@@ -548,7 +573,6 @@ let args = split_by_top_level_comma(inside)
 .collect();
 return Expr::MethodCall(Box::new(obj), method, args);
 }
-// Object literal: { key: val }
 if expr.first() == Some(&"{") && expr.last() == Some(&"}") {
 let inner = &expr[1..expr.len() - 1];
 let mut entries = Vec::new();
@@ -563,7 +587,6 @@ entries.push((key, val));
 }
 return Expr::Object(entries);
 }
-// Array literal: [1, 2, 3]
 if expr.first() == Some(&"[") && expr.last() == Some(&"]") {
 let inner = &expr[1..expr.len() - 1];
 let items = split_by_top_level_comma(inner)
@@ -572,18 +595,15 @@ let items = split_by_top_level_comma(inner)
 .collect();
 return Expr::Array(items);
 }
-// Property access: obj.prop
 if expr.len() == 3 && expr.get(1) == Some(&".") {
 let obj = self.compile_expr(&expr[..1]);
 return Expr::PropAccess(Box::new(obj), expr[2]);
 }
-// Bracket indexing: arr[idx]
 if expr.len() >= 4 && expr.get(1) == Some(&"[") && expr.last() == Some(&"]") {
 let obj = self.compile_expr(&expr[..1]);
 let idx = self.compile_expr(&expr[2..expr.len() - 1]);
 return Expr::IndexAccess(Box::new(obj), Box::new(idx));
 }
-// Function call: fn(args)
 if expr.len() >= 3 && expr.get(1) == Some(&"(") && expr.last() == Some(&")") {
 let inside = extract_delimited_slice(expr, "(", ")");
 let args = split_by_top_level_comma(inside)
@@ -681,8 +701,7 @@ return false;
 }
 depth == 0
 }
-fn find_top_level_op(expr: &[&str], ops: &[&str]) -> Option<usize> {
-
+fn find_top_level_op(expr: &[&str], ops: &[&str]) -> Option {
 let mut depth_paren = 0;
 let mut depth_bracket = 0;
 let mut depth_brace = 0;
