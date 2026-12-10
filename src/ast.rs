@@ -681,7 +681,8 @@ return false;
 }
 depth == 0
 }
-fn find_top_level_op(expr: &[&str], ops: &[&str]) -> Option {
+fn find_top_level_op(expr: &[&str], ops: &[&str]) -> Option<usize> {
+
 let mut depth_paren = 0;
 let mut depth_bracket = 0;
 let mut depth_brace = 0;
