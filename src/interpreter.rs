@@ -80,7 +80,7 @@ impl<'a> Value<'a> {
         match self {
             Value::Number(n) => Some(*n),
             Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-            Value::Text(s) => s.parse::<f64>().ok(),
+            Value::Text(s) => s.parse().ok(),
             _ => None,
         }
     }
@@ -197,14 +197,73 @@ fn call_func<'a>(
         saved.push((slot, old));
     }
 
-    let ret = exec_stmts(&func.body, slots, functions, public_items)
-        .unwrap_or(Value::Undefined);
+    let ret = exec_stmts(&func.body, slots, functions, public_items).unwrap_or(Value::Undefined);
 
     for (slot, old) in saved {
         slots[slot] = old;
     }
 
     ret
+}
+
+/// Zero-clone numeric fast-path for pure math & comparison expressions.
+#[inline(always)]
+fn eval_num<'a>(
+    expr: &Expr<'a>,
+    slots: &mut Vec<Value<'a>>,
+    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+    public_items: &mut HashMap<String, Value<'a>>,
+) -> Option<f64> {
+    match expr {
+        Expr::Number(n) => Some(*n),
+        Expr::Var(slot) => match slots.get(*slot) {
+            Some(Value::Number(n)) => Some(*n),
+            Some(other) => other.as_number(),
+            None => None,
+        },
+        Expr::Binary(lhs, op, rhs) => {
+            let l = eval_num(lhs, slots, functions, public_items)?;
+            let r = eval_num(rhs, slots, functions, public_items)?;
+            match op {
+                BinOp::Add => Some(l + r),
+                BinOp::Sub => Some(l - r),
+                BinOp::Mul => Some(l * r),
+                BinOp::Div => Some(l / r),
+                _ => None,
+            }
+        }
+        _ => eval_expr(expr, slots, functions, public_items).as_number(),
+    }
+}
+
+/// Zero-clone boolean fast-path for `if` and `while` conditions.
+#[inline(always)]
+fn eval_cond<'a>(
+    expr: &Expr<'a>,
+    slots: &mut Vec<Value<'a>>,
+    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+    public_items: &mut HashMap<String, Value<'a>>,
+) -> bool {
+    if let Expr::Binary(lhs, op, rhs) = expr {
+        if let (Some(l), Some(r)) = (
+            eval_num(lhs, slots, functions, public_items),
+            eval_num(rhs, slots, functions, public_items),
+        ) {
+            return match op {
+                BinOp::Eq => l == r,
+                BinOp::Neq => l != r,
+                BinOp::Lt => l < r,
+                BinOp::Gt => l > r,
+                BinOp::Lte => l <= r,
+                BinOp::Gte => l >= r,
+                BinOp::Add => (l + r) != 0.0,
+                BinOp::Sub => (l - r) != 0.0,
+                BinOp::Mul => (l * r) != 0.0,
+                BinOp::Div => (l / r) != 0.0,
+            };
+        }
+    }
+    eval_expr(expr, slots, functions, public_items).is_truthy()
 }
 
 #[inline]
@@ -220,7 +279,7 @@ fn eval_expr<'a>(
         Expr::Text(s) => Value::Text(Cow::Borrowed(s)),
         Expr::Var(slot) => slots.get(*slot).cloned().unwrap_or(Value::Undefined),
         Expr::UnaryNot(inner) => {
-            Value::Bool(!eval_expr(inner, slots, functions, public_items).is_truthy())
+            Value::Bool(!eval_cond(inner, slots, functions, public_items))
         }
         Expr::Binary(lhs, op, rhs) => {
             let l = eval_expr(lhs, slots, functions, public_items);
@@ -245,54 +304,53 @@ fn eval_expr<'a>(
                 return match op {
                     BinOp::Add => Value::Number(ln + rn),
                     BinOp::Sub => Value::Number(ln - rn),
-                    BinOp::Mul => Value::Number(ln * rn),
-                    BinOp::Div => Value::Number(ln / rn),
-                    BinOp::Eq => Value::Bool(ln == rn),
-                    BinOp::Neq => Value::Bool(ln != rn),
-                    BinOp::Lt => Value::Bool(ln < rn),
-                    BinOp::Gt => Value::Bool(ln > rn),
-                    BinOp::Lte => Value::Bool(ln <= rn),
-                    BinOp::Gte => Value::Bool(ln >= rn),
-                };
-            }
 
-            match op {
-                BinOp::Add => Value::Text(Cow::Owned(format!("{}{}", l, r))),
-                BinOp::Eq => Value::Bool(l.to_string() == r.to_string()),
-                BinOp::Neq => Value::Bool(l.to_string() != r.to_string()),
-                _ => Value::Undefined,
-            }
-        }
-        Expr::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(eval_expr(item, slots, functions, public_items));
-            }
-            Value::Array(out)
-        }
-        Expr::Object(entries) => {
-            let mut map = HashMap::with_capacity(entries.len());
-            for (k, v) in entries {
-                map.insert(
-                    (*k).to_string(),
-                    eval_expr(v, slots, functions, public_items),
-                );
-            }
-            Value::Object(map)
-        }
-        Expr::PropAccess(obj_expr, prop) => {
-            let obj = eval_expr(obj_expr, slots, functions, public_items);
-            match obj {
-                Value::Array(items) if *prop == "length" => Value::Number(items.len() as f64),
-                Value::Object(map) => map.get(*prop).cloned().unwrap_or(Value::Undefined),
-                _ => Value::Undefined,
-            }
-        }
-        Expr::IndexAccess(obj_expr, idx_expr) => {
-            let obj = eval_expr(obj_expr, slots, functions, public_items);
-            let idx = eval_expr(idx_expr, slots, functions, public_items);
-            match obj {
-
+BinOp::Mul => Value::Number(ln * rn),
+BinOp::Div => Value::Number(ln / rn),
+BinOp::Eq => Value::Bool(ln == rn),
+BinOp::Neq => Value::Bool(ln != rn),
+BinOp::Lt => Value::Bool(ln < rn),
+BinOp::Gt => Value::Bool(ln > rn),
+BinOp::Lte => Value::Bool(ln <= rn),
+BinOp::Gte => Value::Bool(ln >= rn),
+};
+}
+match op {
+BinOp::Add => Value::Text(Cow::Owned(format!("{}{}", l, r))),
+BinOp::Eq => Value::Bool(l.to_string() == r.to_string()),
+BinOp::Neq => Value::Bool(l.to_string() != r.to_string()),
+_ => Value::Undefined,
+}
+}
+Expr::Array(items) => {
+let mut out = Vec::with_capacity(items.len());
+for item in items {
+out.push(eval_expr(item, slots, functions, public_items));
+}
+Value::Array(out)
+}
+Expr::Object(entries) => {
+let mut map = HashMap::with_capacity(entries.len());
+for (k, v) in entries {
+map.insert(
+(*k).to_string(),
+eval_expr(v, slots, functions, public_items),
+);
+}
+Value::Object(map)
+}
+Expr::PropAccess(obj_expr, prop) => {
+let obj = eval_expr(obj_expr, slots, functions, public_items);
+match obj {
+Value::Array(items) if *prop == "length" => Value::Number(items.len() as f64),
+Value::Object(map) => map.get(*prop).cloned().unwrap_or(Value::Undefined),
+_ => Value::Undefined,
+}
+}
+Expr::IndexAccess(obj_expr, idx_expr) => {
+let obj = eval_expr(obj_expr, slots, functions, public_items);
+let idx = eval_expr(idx_expr, slots, functions, public_items);
+match obj {
 Value::Array(items) => {
 if let Some(n) = idx.as_number() {
 if n >= 0.0 {
@@ -376,31 +434,48 @@ slots.resize(*slot + 1, Value::Undefined);
 slots[*slot] = val;
 }
 Stmt::Assign { slot, expr } => {
+if let Some(n) = eval_num(expr, slots, functions, public_items) {
+if let Some(Value::Number(existing)) = slots.get_mut(*slot) {
+*existing = n;
+continue;
+}
+}
 let val = eval_expr(expr, slots, functions, public_items);
 if *slot >= slots.len() {
 slots.resize(*slot + 1, Value::Undefined);
 }
 slots[*slot] = val;
 }
-            Stmt::CompoundAssign { slot, op, expr } => {
-                let rhs = eval_expr(expr, slots, functions, public_items);
-                if let Some(current) = slots.get_mut(*slot) {
-                    if let (Some(ln), Some(rn)) = (current.as_number(), rhs.as_number()) {
-                        let next = match op {
-                            BinOp::Add => ln + rn,
-                            BinOp::Sub => ln - rn,
-                            BinOp::Mul => ln * rn,
-                            BinOp::Div => ln / rn,
-                            _ => ln,
-                        };
-                        *current = Value::Number(next);
-                    } else if *op == BinOp::Add {
-                        let combined = format!("{}{}", current, rhs);
-                        *current = Value::Text(Cow::Owned(combined));
-                    }
-                }
-            }
-
+Stmt::CompoundAssign { slot, op, expr } => {
+if let Some(rn) = eval_num(expr, slots, functions, public_items) {
+if let Some(Value::Number(ln)) = slots.get_mut(*slot) {
+match op {
+BinOp::Add => *ln += rn,
+BinOp::Sub => *ln -= rn,
+BinOp::Mul => *ln *= rn,
+BinOp::Div => *ln /= rn,
+_ => {}
+}
+continue;
+}
+}
+let rhs = eval_expr(expr, slots, functions, public_items);
+if let Some(current) = slots.get_mut(*slot) {
+if let (Some(ln), Some(rn)) = (current.as_number(), rhs.as_number()) {
+let next = match op {
+BinOp::Add => ln + rn,
+BinOp::Sub => ln - rn,
+BinOp::Mul => ln * rn,
+BinOp::Div => ln / rn,
+_ => ln,
+};
+*current = Value::Number(next);
+} else if *op == BinOp::Add {
+let combined = format!("{}{}", current, rhs);
+*current = Value::Text(Cow::Owned(combined));
+}
+}
+}
 Stmt::IncDec { slot, delta } => {
 if let Some(Value::Number(n)) = slots.get_mut(*slot) {
 *n += *delta;
@@ -473,7 +548,7 @@ else_branch,
 } => {
 let mut matched = false;
 for (cond, body) in branches {
-if eval_expr(cond, slots, functions, public_items).is_truthy() {
+if eval_cond(cond, slots, functions, public_items) {
 matched = true;
 if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
 return Some(ret);
@@ -490,10 +565,31 @@ return Some(ret);
 }
 }
 Stmt::While { cond, body } => {
-while eval_expr(cond, slots, functions, public_items).is_truthy() {
+while eval_cond(cond, slots, functions, public_items) {
 if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
 return Some(ret);
 }
+}
+}
+Stmt::ForRange {
+slot,
+start,
+end,
+inclusive,
+body,
+} => {
+let mut cur = eval_num(start, slots, functions, public_items).unwrap_or(0.0);
+let limit = eval_num(end, slots, functions, public_items).unwrap_or(0.0);
+if *slot >= slots.len() {
+slots.resize(*slot + 1, Value::Undefined);
+}
+slots[*slot] = Value::Number(cur);
+while if *inclusive { cur <= limit } else { cur < limit } {
+if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
+return Some(ret);
+}
+cur += 1.0;
+slots[*slot] = Value::Number(cur);
 }
 }
 Stmt::For {
@@ -509,7 +605,7 @@ exec_stmts(std::slice::from_ref(init_stmt), slots, functions, public_items)
 return Some(ret);
 }
 }
-while eval_expr(cond, slots, functions, public_items).is_truthy() {
+while eval_cond(cond, slots, functions, public_items) {
 if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
 return Some(ret);
 }
