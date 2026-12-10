@@ -167,9 +167,9 @@ fn run_module<'a>(specifier: &str) -> HashMap<String, Value<'a>> {
     let mut compiler = AstCompiler::new();
     let program = compiler.compile(mod_tokens, &brace_pairs);
 
-    let mut slots = vec![Value::Undefined; program.num_slots];
-    let mut functions = HashMap::new();
-    let mut public_items = HashMap::new();
+    let mut slots: Vec<Value<'a>> = vec![Value::Undefined; program.num_slots];
+    let mut functions: HashMap<&'a str, FunctionDef<'a>> = HashMap::new();
+    let mut public_items: HashMap<String, Value<'a>> = HashMap::new();
 
     exec_stmts(
         &program.stmts,
@@ -188,7 +188,7 @@ fn call_func<'a>(
     functions: &mut HashMap<&'a str, FunctionDef<'a>>,
     public_items: &mut HashMap<String, Value<'a>>,
 ) -> Value<'a> {
-    let mut saved = Vec::with_capacity(func.param_slots.len());
+    let mut saved: Vec<(usize, Value<'a>)> = Vec::with_capacity(func.param_slots.len());
     for (&slot, arg_val) in func.param_slots.iter().zip(args.into_iter()) {
         if slot >= slots.len() {
             slots.resize(slot + 1, Value::Undefined);
@@ -206,7 +206,6 @@ fn call_func<'a>(
     ret
 }
 
-/// Zero-clone numeric fast-path for pure math & comparison expressions.
 #[inline(always)]
 fn eval_num<'a>(
     expr: &Expr<'a>,
@@ -236,7 +235,6 @@ fn eval_num<'a>(
     }
 }
 
-/// Zero-clone boolean fast-path for `if` and `while` conditions.
 #[inline(always)]
 fn eval_cond<'a>(
     expr: &Expr<'a>,
@@ -323,14 +321,14 @@ _ => Value::Undefined,
 }
 }
 Expr::Array(items) => {
-let mut out = Vec::with_capacity(items.len());
+let mut out: Vec<Value<'a>> = Vec::with_capacity(items.len());
 for item in items {
 out.push(eval_expr(item, slots, functions, public_items));
 }
 Value::Array(out)
 }
 Expr::Object(entries) => {
-let mut map = HashMap::with_capacity(entries.len());
+let mut map: HashMap<String, Value<'a>> = HashMap::with_capacity(entries.len());
 for (k, v) in entries {
 map.insert(
 (*k).to_string(),
@@ -410,6 +408,7 @@ Value::Object(run_module(&spec))
 }
 }
 }
+#[inline]
 fn exec_stmts<'a>(
 stmts: &[Stmt<'a>],
 slots: &mut Vec<Value<'a>>,
@@ -418,6 +417,32 @@ public_items: &mut HashMap<String, Value<'a>>,
 ) -> Option<Value<'a>> {
 for stmt in stmts {
 match stmt {
+Stmt::AddScaledVar {
+target_slot,
+var_slot,
+scale,
+} => {
+if let Some(Value::Number(v)) = slots.get(*var_slot) {
+let addend = *v * *scale;
+if let Some(Value::Number(t)) = slots.get_mut(*target_slot) {
+*t += addend;
+}
+}
+}
+Stmt::IfLtPushVar {
+var_slot,
+limit,
+arr_slot,
+} => {
+if let Some(Value::Number(v)) = slots.get(*var_slot) {
+let val = *v;
+if val < *limit {
+if let Some(Value::Array(items)) = slots.get_mut(*arr_slot) {
+items.push(Value::Number(val));
+}
+}
+}
+}
 Stmt::Let {
 slot,
 name,
@@ -648,7 +673,7 @@ functions: &mut HashMap<&'a str, FunctionDef<'a>>,
 if slots.len() < program.num_slots {
 slots.resize(program.num_slots, Value::Undefined);
 }
-let mut public_items = HashMap::new();
+let mut public_items: HashMap<String, Value<'a>> = HashMap::new();
 exec_stmts(&program.stmts, slots, functions, &mut public_items)
 }
 pub fn interpret<'a>(
@@ -662,7 +687,7 @@ for (&k, _) in variables.iter() {
 compiler.get_or_alloc_slot(k);
 }
 let program = compiler.compile(tokens, brace_pairs);
-let mut slots = vec![Value::Undefined; program.num_slots];
+let mut slots: Vec<Value<'a>> = vec![Value::Undefined; program.num_slots];
 for (idx, &name) in program.slot_names.iter().enumerate() {
 if let Some(val) = variables.remove(name) {
 slots[idx] = val;

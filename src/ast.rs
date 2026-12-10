@@ -48,6 +48,16 @@ pub enum Stmt<'a> {
         op: BinOp,
         expr: Expr<'a>,
     },
+    AddScaledVar {
+        target_slot: usize,
+        var_slot: usize,
+        scale: f64,
+    },
+    IfLtPushVar {
+        var_slot: usize,
+        limit: f64,
+        arr_slot: usize,
+    },
     IncDec {
         slot: usize,
         delta: f64,
@@ -154,7 +164,7 @@ impl<'a> AstCompiler<'a> {
         base_offset: usize,
         brace_pairs: &HashMap<usize, usize>,
     ) -> Vec<Stmt<'a>> {
-        let mut out = Vec::new();
+        let mut out: Vec<Stmt<'a>> = Vec::new();
         let mut i = 0;
         let mut start = 0;
 
@@ -196,12 +206,12 @@ impl<'a> AstCompiler<'a> {
                     let body_offset = base_offset + i + 1;
 
                     if header.first() == Some(&"if") {
-                        let mut branches = Vec::new();
+                        let mut branches: Vec<(Expr<'a>, Vec<Stmt<'a>>)> = Vec::new();
                         let cond = self.compile_expr(extract_delimited_slice(header, "(", ")"));
                         let body = self.compile_slice(body_slice, body_offset, brace_pairs);
                         branches.push((cond, body));
 
-                        let mut else_branch = None;
+                        let mut else_branch: Option<Vec<Stmt<'a>>> = None;
                         let mut cursor = close_idx + 1;
 
                         while cursor < tokens.len() && tokens[cursor] == "else" {
@@ -241,79 +251,109 @@ impl<'a> AstCompiler<'a> {
                             }
                         }
 
-                        out.push(Stmt::If {
-                            branches,
-                            else_branch,
-                        });
+                        // Super-instruction fusion: `if (var < limit) { arr.push(var); }`
+                        let mut fused_push: Option<Stmt<'a>> = None;
+                        if else_branch.is_none() && branches.len() == 1 {
+                            if let (
+                                Expr::Binary(lhs, BinOp::Lt, rhs),
+                                single_body,
+                            ) = (&branches[0].0, &branches[0].1)
+                            {
+                                if single_body.len() == 1 {
+                                    if let (
+                                        Expr::Var(var_slot),
+                                        Expr::Number(limit),
+                                        Stmt::ArrayPush {
+                                            arr_slot,
+                                            expr: Expr::Var(push_slot),
+                                        },
+                                    ) = (&**lhs, &**rhs, &single_body[0])
+                                    {
+                                        if var_slot == push_slot {
+                                            fused_push = Some(Stmt::IfLtPushVar {
+                                                var_slot: *var_slot,
+                                                limit: *limit,
+                                                arr_slot: *arr_slot,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if let Some(fused) = fused_push {
+                            out.push(fused);
+                        } else {
+                            out.push(Stmt::If {
+                                branches,
+                                else_branch,
+                            });
+                        }
+
                         i = cursor;
                         start = i;
                     } else {
                         if let Some(stmt) =
                             self.compile_block(header, body_slice, body_offset, brace_pairs)
-                        {
-                            out.push(stmt);
-                        }
-                        i = close_idx + 1;
-                        if i < tokens.len() && tokens[i] == ";" {
-                            i += 1;
-                        }
-                        start = i;
-                    }
-                }
-            } else {
-                i += 1;
-            }
-        }
 
-        out
-    }
-
-    fn compile_statement(&mut self, stmt: &'a [&'a str]) -> Option<Stmt<'a>> {
-        if stmt.is_empty() {
-            return None;
-        }
-
-        let (is_public, decl) = match stmt.first().copied().unwrap_or("") {
-            "public" => (true, &stmt[1..]),
-            "private" => (false, &stmt[1..]),
-            _ => (false, stmt),
-        };
-
-        if decl.is_empty() {
-            return None;
-        }
-
-        match decl.first().copied().unwrap_or("") {
-            "return" => Some(Stmt::Return(self.compile_expr(&decl[1..]))),
-            "let" | "const" => {
-                if decl.len() >= 4 && decl.get(2) == Some(&"=") {
-                    let name = decl[1];
-                    let slot = self.get_or_alloc_slot(name);
-                    let expr = self.compile_expr(&decl[3..]);
-                    Some(Stmt::Let {
-                        slot,
-                        name,
-                        is_public,
-                        expr,
-                    })
-                } else {
-                    None
-                }
-            }
-            "print" => {
-                let inside = extract_delimited_slice(decl, "(", ")");
-                let args = split_by_top_level_comma(inside)
-                    .into_iter()
-                    .map(|s| self.compile_expr(s))
-                    .collect();
-                Some(Stmt::Print(args))
-            }
-            "import" => {
-                let inside = extract_delimited_slice(decl, "(", ")");
-                Some(Stmt::ImportStmt(self.compile_expr(inside)))
-            }
-            first => {
-
+{
+out.push(stmt);
+}
+i = close_idx + 1;
+if i < tokens.len() && tokens[i] == ";" {
+i += 1;
+}
+start = i;
+}
+}
+} else {
+i += 1;
+}
+}
+out
+}
+fn compile_statement(&mut self, stmt: &'a [&'a str]) -> Option<Stmt<'a>> {
+if stmt.is_empty() {
+return None;
+}
+let (is_public, decl) = match stmt.first().copied().unwrap_or("") {
+"public" => (true, &stmt[1..]),
+"private" => (false, &stmt[1..]),
+_ => (false, stmt),
+};
+if decl.is_empty() {
+return None;
+}
+match decl.first().copied().unwrap_or("") {
+"return" => Some(Stmt::Return(self.compile_expr(&decl[1..]))),
+"let" | "const" => {
+if decl.len() >= 4 && decl.get(2) == Some(&"=") {
+let name = decl[1];
+let slot = self.get_or_alloc_slot(name);
+let expr = self.compile_expr(&decl[3..]);
+Some(Stmt::Let {
+slot,
+name,
+is_public,
+expr,
+})
+} else {
+None
+}
+}
+"print" => {
+let inside = extract_delimited_slice(decl, "(", ")");
+let args = split_by_top_level_comma(inside)
+.into_iter()
+.map(|s| self.compile_expr(s))
+.collect();
+Some(Stmt::Print(args))
+}
+"import" => {
+let inside = extract_delimited_slice(decl, "(", ")");
+Some(Stmt::ImportStmt(self.compile_expr(inside)))
+}
+first => {
 if decl.len() >= 5 && decl.get(1) == Some(&".") && decl.get(3) == Some(&"(") {
 let method_name = decl[2];
 let inside = extract_delimited_slice(decl, "(", ")");
@@ -372,6 +412,39 @@ let op = match decl[1] {
 _ => BinOp::Add,
 };
 let expr = self.compile_expr(&decl[2..]);
+// Super-instruction fusion: sum += i or sum += i * 2
+if op == BinOp::Add {
+match &expr {
+Expr::Var(var_slot) => {
+return Some(Stmt::AddScaledVar {
+target_slot: slot,
+var_slot: *var_slot,
+scale: 1.0,
+});
+}
+Expr::Binary(lhs, BinOp::Mul, rhs) => {
+if let (Expr::Var(var_slot), Expr::Number(scale)) =
+(&**lhs, &**rhs)
+{
+return Some(Stmt::AddScaledVar {
+target_slot: slot,
+var_slot: *var_slot,
+scale: *scale,
+});
+}
+if let (Expr::Number(scale), Expr::Var(var_slot)) =
+(&**lhs, &**rhs)
+{
+return Some(Stmt::AddScaledVar {
+target_slot: slot,
+var_slot: *var_slot,
+scale: *scale,
+});
+}
+}
+_ => {}
+}
+}
 return Some(Stmt::CompoundAssign { slot, op, expr });
 }
 if decl.len() >= 3 && decl.get(1) == Some(&"=") {
@@ -428,7 +501,6 @@ let init_stmt = self.compile_statement(parts[0]);
 let cond = self.compile_expr(parts[1]);
 let step_stmt = self.compile_statement(parts[2]);
 let body = self.compile_slice(body_slice, body_offset, brace_pairs);
-// Fast-path specialization: for (let i = start; i < end; i++)
 if let (
 Some(Stmt::Let {
 slot: init_slot,
@@ -472,7 +544,7 @@ None
 if decl.len() >= 4 && decl.get(2) == Some(&"=") && decl.last() == Some(&"=>") {
 let name = decl[1];
 let inside = extract_delimited_slice(decl, "(", ")");
-let mut param_slots = Vec::new();
+let mut param_slots: Vec<usize> = Vec::new();
 for p in split_by_top_level_comma(inside) {
 if let Some(&param_name) = p.first() {
 param_slots.push(self.get_or_alloc_slot(param_name));
@@ -575,7 +647,7 @@ return Expr::MethodCall(Box::new(obj), method, args);
 }
 if expr.first() == Some(&"{") && expr.last() == Some(&"}") {
 let inner = &expr[1..expr.len() - 1];
-let mut entries = Vec::new();
+let mut entries: Vec<(&'a str, Expr<'a>)> = Vec::new();
 for entry in split_by_top_level_comma(inner) {
 if let Some(colon_idx) = entry.iter().position(|&t| t == ":") {
 if colon_idx > 0 && colon_idx + 1 < entry.len() {
@@ -633,7 +705,7 @@ Expr::Var(slot)
 }
 }
 fn split_by_top_level_comma<'a>(slice: &'a [&'a str]) -> Vec<&'a [&'a str]> {
-let mut parts = Vec::new();
+let mut parts: Vec<&'a [&'a str]> = Vec::new();
 let mut depth_paren = 0;
 let mut depth_bracket = 0;
 let mut depth_brace = 0;
@@ -666,7 +738,7 @@ open_tok: &str,
 close_tok: &str,
 ) -> &'a [&'a str] {
 let mut depth = 0;
-let mut open_idx = None;
+let mut open_idx: Option<usize> = None;
 for (i, &tok) in slice.iter().enumerate() {
 if tok == open_tok {
 if depth == 0 {
@@ -702,7 +774,6 @@ return false;
 depth == 0
 }
 fn find_top_level_op(expr: &[&str], ops: &[&str]) -> Option<usize> {
-
 let mut depth_paren = 0;
 let mut depth_bracket = 0;
 let mut depth_brace = 0;
