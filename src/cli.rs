@@ -13,7 +13,7 @@ pub struct CliConfig {
 }
 
 pub fn print_help() {
-    println!("Myla Programming Language v0.3.0");
+    println!("Myla Programming Language v1.3.0");
     println!();
     println!("USAGE:");
     println!("    myla                  Start interactive REPL");
