@@ -12,7 +12,7 @@ name = "myla"
 path = "src/main.rs"
 
 [dependencies]
-
+ureq = "3"
 [profile.release]
 opt-level = 3
 lto = "fat"

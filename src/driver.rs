@@ -4,6 +4,7 @@ use std::env;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+
 use crate::interpreter::Value;
 
 /// Signature every native Rust driver function must match.
@@ -373,6 +374,57 @@ m.insert("stringify".to_string(), Value::NativeFn(json_stringify));
 m.insert("parse".to_string(), Value::NativeFn(json_parse));
 m
 }
+// ==========================================
+// Built-in `http` Driver (HTTP & HTTPS via ureq)
+// ==========================================
+fn build_http_response<'a>(
+    mut response: ureq::http::Response<ureq::Body>,
+) -> Result<Value<'a>, String> {
+    let status_code = response.status().as_u16() as f64;
+    let body_text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Failed to read HTTP body: {}", e))?;
+
+    let mut result: HashMap<String, Value<'a>> = HashMap::new();
+    result.insert("status".to_string(), Value::Number(status_code));
+    result.insert("body".to_string(), Value::Text(Cow::Owned(body_text)));
+    Ok(Value::Object(result))
+}
+
+fn http_get<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
+    let url = args.first().ok_or("http.get expects a URL")?.to_string();
+    let response = ureq::get(&url)
+        .header("User-Agent", "Myla/0.4.0")
+        .call()
+        .map_err(|e| format!("HTTP GET failed: {}", e))?;
+
+    build_http_response(response)
+}
+
+fn http_post<'a>(args: &[Value<'a>]) -> Result<Value<'a>, String> {
+    let url = args
+        .first()
+        .ok_or("http.post expects (url, body)")?
+        .to_string();
+    let payload = args.get(1).map(|v| v.to_string()).unwrap_or_default();
+
+    let response = ureq::post(&url)
+        .header("User-Agent", "Myla/0.4.0")
+        .header("Content-Type", "application/json")
+        .send(payload.as_bytes())
+        .map_err(|e| format!("HTTP POST failed: {}", e))?;
+
+    build_http_response(response)
+}
+
+fn build_http_driver<'a>() -> HashMap<String, Value<'a>> {
+    let mut m: HashMap<String, Value<'a>> = HashMap::new();
+    m.insert("get".to_string(), Value::NativeFn(http_get));
+    m.insert("post".to_string(), Value::NativeFn(http_post));
+    m
+}
+
 /// Safe driver loader: resolves built-in safe drivers by name.
 pub fn load_external_driver<'a>(name: &str) -> Option<HashMap<String, Value<'a>>> {
 match name {
@@ -380,6 +432,7 @@ match name {
 "fs" => Some(build_fs_driver()),
 "sys" => Some(build_sys_driver()),
 "json" => Some(build_json_driver()),
+"http" => Some(build_http_driver()),
 _ => None,
 }
 }
