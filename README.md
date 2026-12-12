@@ -3,8 +3,9 @@
 # Myla
 Myla (.myla) is a lightweight, JavaScript-inspired scripting language with a zero-copy interpreter written in Rust. Designed for simplicity, fast startup, and minimal memory overhead, Myla pairs familiar modern JS syntax—such as let/const bindings and arrow functions—with Rust's memory-safe, zero-allocation execution model.
 # Install 
-<code>(command -v cargo >/dev/null 2>&1 || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y) && ([ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env" || true) && cargo install --git https://github.com/MylaProjects/Myla && cargo install --git https://github.com
-</code>
+``
+(command -v cargo >/dev/null 2>&1 || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y) && ([ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env" || true) && cargo install --git https://github.com/MylaProjects/Myla && cargo install --git https://github.com
+``
 
 this will install rust and cargo, plus myla & calvin as calvin needs cargo to complies drivers and to complie myla's binaries.
 # Hello World 
