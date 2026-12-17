@@ -13,6 +13,13 @@ pub struct CliConfig {
 }
 
 pub fn print_help() {
+    println!(" 
+                    █   █ █   █ █      ███  
+                    ██ ██  █ █  █     █   █ 
+                    █ █ █   █   █     █████ 
+                    █   █   █   █     █   █ 
+                    █   █   █   █████ █   █ 
+                    ");
     println!("Myla Programming Language v0.2.0");
     println!();
     println!("USAGE:");
@@ -38,13 +45,34 @@ pub fn parse_args() -> CliConfig {
                 process::exit(0);
             }
             "-v" | "--version" => {
+                println!(" 
+                    █   █ █   █ █      ███  
+                    ██ ██  █ █  █     █   █ 
+                    █ █ █   █   █     █████ 
+                    █   █   █   █     █   █ 
+                    █   █   █   █████ █   █ 
+                    ");
                 println!("myla 0.2.0");
                 process::exit(0);
             }
             "-t" | "--tokens" => {
+                println!(" 
+                    █   █ █   █ █      ███  
+                    ██ ██  █ █  █     █   █ 
+                    █ █ █   █   █     █████ 
+                    █   █   █   █     █   █ 
+                    █   █   █   █████ █   █ 
+                    ");
                 show_tokens = true;
             }
             other if other.starts_with('-') => {
+                println!(" 
+                    █   █ █   █ █      ███  
+                    ██ ██  █ █  █     █   █ 
+                    █ █ █   █   █     █████ 
+                    █   █   █   █     █   █ 
+                    █   █   █   █████ █   █ 
+                    ");
                 eprintln!("Error: Unknown option '{}'\n", other);
                 print_help();
                 process::exit(1);
@@ -62,6 +90,13 @@ pub fn parse_args() -> CliConfig {
 }
 
 fn run_repl(show_tokens: bool) {
+    println!(" 
+                    █   █ █   █ █      ███  
+                    ██ ██  █ █  █     █   █ 
+                    █ █ █   █   █     █████ 
+                    █   █   █   █     █   █ 
+                    █   █   █   █████ █   █ 
+         ");
     println!("Myla v0.3.0 Interactive REPL");
     println!("Type Myla code, or .help / .vars / .clear / .exit");
     println!();
@@ -99,6 +134,13 @@ fn run_repl(show_tokens: bool) {
                 "" => continue,
                 ".exit" | "exit" | "quit" => break,
                 ".help" => {
+                    println!(" 
+                    █   █ █   █ █      ███  
+                    ██ ██  █ █  █     █   █ 
+                    █ █ █   █   █     █████ 
+                    █   █   █   █     █   █ 
+                    █   █   █   █████ █   █ 
+                    ");
                     println!("REPL Commands:");
                     println!("  .vars     Show all defined variables");
                     println!("  .clear    Clear all variables and functions");
