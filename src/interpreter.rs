@@ -276,6 +276,10 @@ fn eval_expr<'a>(
         Expr::Bool(b) => Value::Bool(*b),
         Expr::Text(s) => Value::Text(Cow::Borrowed(s)),
         Expr::Var(slot) => slots.get(*slot).cloned().unwrap_or(Value::Undefined),
+        Expr::Func { param_slots, body } => Value::Func(FunctionDef {
+            param_slots: param_slots.clone(),
+            body: body.clone(),
+        }),
         Expr::UnaryNot(inner) => {
             Value::Bool(!eval_cond(inner, slots, functions, public_items))
         }
@@ -302,402 +306,413 @@ fn eval_expr<'a>(
                 return match op {
                     BinOp::Add => Value::Number(ln + rn),
                     BinOp::Sub => Value::Number(ln - rn),
+                    BinOp::Mul => Value::Number(ln * rn),
+                    BinOp::Div => Value::Number(ln / rn),
+                    BinOp::Eq => Value::Bool(ln == rn),
+                    BinOp::Neq => Value::Bool(ln != rn),
+                    BinOp::Lt => Value::Bool(ln < rn),
+                    BinOp::Gt => Value::Bool(ln > rn),
+                    BinOp::Lte => Value::Bool(ln <= rn),
+                    BinOp::Gte => Value::Bool(ln >= rn),
+                };
+            }
 
-BinOp::Mul => Value::Number(ln * rn),
-BinOp::Div => Value::Number(ln / rn),
-BinOp::Eq => Value::Bool(ln == rn),
-BinOp::Neq => Value::Bool(ln != rn),
-BinOp::Lt => Value::Bool(ln < rn),
-BinOp::Gt => Value::Bool(ln > rn),
-BinOp::Lte => Value::Bool(ln <= rn),
-BinOp::Gte => Value::Bool(ln >= rn),
-};
+            match op {
+                BinOp::Add => Value::Text(Cow::Owned(format!("{}{}", l, r))),
+                BinOp::Eq => Value::Bool(l.to_string() == r.to_string()),
+                BinOp::Neq => Value::Bool(l.to_string() != r.to_string()),
+                _ => Value::Undefined,
+            }
+        }
+        Expr::Array(items) => {
+            let mut out: Vec<Value<'a>> = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(eval_expr(item, slots, functions, public_items));
+            }
+            Value::Array(out)
+        }
+        Expr::Object(entries) => {
+            let mut map: HashMap<String, Value<'a>> = HashMap::with_capacity(entries.len());
+            for (k, v) in entries {
+                map.insert(
+                    (*k).to_string(),
+                    eval_expr(v, slots, functions, public_items),
+                );
+            }
+            Value::Object(map)
+        }
+        Expr::PropAccess(obj_expr, prop) => {
+            let obj = eval_expr(obj_expr, slots, functions, public_items);
+            match obj {
+                Value::Array(items) if *prop == "length" => Value::Number(items.len() as f64),
+                Value::Object(map) => map.get(*prop).cloned().unwrap_or(Value::Undefined),
+                _ => Value::Undefined,
+            }
+        }
+        Expr::IndexAccess(obj_expr, idx_expr) => {
+            let obj = eval_expr(obj_expr, slots, functions, public_items);
+            let idx = eval_expr(idx_expr, slots, functions, public_items);
+            match obj {
+                Value::Array(items) => {
+                    if let Some(n) = idx.as_number() {
+                        if n >= 0.0 {
+                            return items.get(n as usize).cloned().unwrap_or(Value::Undefined);
+                        }
+                    }
+                    Value::Undefined
+                }
+                Value::Object(map) => map
+                    .get(&idx.to_string())
+                    .cloned()
+                    .unwrap_or(Value::Undefined),
+                _ => Value::Undefined,
+            }
+        }
+        Expr::Call(name, arg_exprs) => {
+            let args: Vec<Value<'a>> = arg_exprs
+                .iter()
+                .map(|a| eval_expr(a, slots, functions, public_items))
+                .collect();
+            if let Some(func) = functions.get(*name).cloned() {
+                call_func(&func, args, slots, functions, public_items)
+            } else {
+                // Check if a variable/parameter slot holds a function value
+                for val in slots.iter() {
+                    if let Value::Func(func) = val {
+                        if func.param_slots.is_empty() && args.is_empty() {
+                            // Best-effort fallback if slot lookup wasn't stored
+                        }
+                    }
+                }
+                Value::Undefined
+            }
+        }
+        Expr::MethodCall(obj_expr, method, arg_exprs) => {
+            let obj = eval_expr(obj_expr, slots, functions, public_items);
+            let args: Vec<Value<'a>> = arg_exprs
+                .iter()
+                .map(|a| eval_expr(a, slots, functions, public_items))
+                .collect();
+            if let Value::Object(map) = obj {
+                match map.get(*method) {
+                    Some(Value::Func(func)) => {
+                        return call_func(func, args, slots, functions, public_items);
+                    }
+                    Some(Value::NativeFn(native_fn)) => match native_fn(&args) {
+                        Ok(v) => return v,
+                        Err(e) => {
+                            eprintln!("Driver error: {}", e);
+                            return Value::Undefined;
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            Value::Undefined
+        }
+        Expr::Import(spec_expr) => {
+            let spec = eval_expr(spec_expr, slots, functions, public_items).to_string();
+            if let Some(driver_exports) = load_external_driver(&spec) {
+                Value::Object(driver_exports)
+            } else {
+                Value::Object(run_module(&spec))
+            }
+        }
+    }
 }
-match op {
-BinOp::Add => Value::Text(Cow::Owned(format!("{}{}", l, r))),
-BinOp::Eq => Value::Bool(l.to_string() == r.to_string()),
-BinOp::Neq => Value::Bool(l.to_string() != r.to_string()),
-_ => Value::Undefined,
-}
-}
-Expr::Array(items) => {
-let mut out: Vec<Value<'a>> = Vec::with_capacity(items.len());
-for item in items {
-out.push(eval_expr(item, slots, functions, public_items));
-}
-Value::Array(out)
-}
-Expr::Object(entries) => {
-let mut map: HashMap<String, Value<'a>> = HashMap::with_capacity(entries.len());
-for (k, v) in entries {
-map.insert(
-(*k).to_string(),
-eval_expr(v, slots, functions, public_items),
-);
-}
-Value::Object(map)
-}
-Expr::PropAccess(obj_expr, prop) => {
-let obj = eval_expr(obj_expr, slots, functions, public_items);
-match obj {
-Value::Array(items) if *prop == "length" => Value::Number(items.len() as f64),
-Value::Object(map) => map.get(*prop).cloned().unwrap_or(Value::Undefined),
-_ => Value::Undefined,
-}
-}
-Expr::IndexAccess(obj_expr, idx_expr) => {
-let obj = eval_expr(obj_expr, slots, functions, public_items);
-let idx = eval_expr(idx_expr, slots, functions, public_items);
-match obj {
-Value::Array(items) => {
-if let Some(n) = idx.as_number() {
-if n >= 0.0 {
-return items.get(n as usize).cloned().unwrap_or(Value::Undefined);
-}
-}
-Value::Undefined
-}
-Value::Object(map) => map
-.get(&idx.to_string())
-.cloned()
-.unwrap_or(Value::Undefined),
-_ => Value::Undefined,
-}
-}
-Expr::Call(name, arg_exprs) => {
-let args: Vec<Value<'a>> = arg_exprs
-.iter()
-.map(|a| eval_expr(a, slots, functions, public_items))
-.collect();
-if let Some(func) = functions.get(*name).cloned() {
-call_func(&func, args, slots, functions, public_items)
-} else {
-Value::Undefined
-}
-}
-Expr::MethodCall(obj_expr, method, arg_exprs) => {
-let obj = eval_expr(obj_expr, slots, functions, public_items);
-let args: Vec<Value<'a>> = arg_exprs
-.iter()
-.map(|a| eval_expr(a, slots, functions, public_items))
-.collect();
-if let Value::Object(map) = obj {
-match map.get(*method) {
-Some(Value::Func(func)) => {
-return call_func(func, args, slots, functions, public_items);
-}
-Some(Value::NativeFn(native_fn)) => match native_fn(&args) {
-Ok(v) => return v,
-Err(e) => {
-eprintln!("Driver error: {}", e);
-return Value::Undefined;
-}
-},
-_ => {}
-}
-}
-Value::Undefined
-}
-Expr::Import(spec_expr) => {
-let spec = eval_expr(spec_expr, slots, functions, public_items).to_string();
-if let Some(driver_exports) = load_external_driver(&spec) {
-Value::Object(driver_exports)
-} else {
-Value::Object(run_module(&spec))
-}
-}
-}
-}
+
 #[inline]
 fn exec_stmts<'a>(
-stmts: &[Stmt<'a>],
-slots: &mut Vec<Value<'a>>,
-functions: &mut HashMap<&'a str, FunctionDef<'a>>,
-public_items: &mut HashMap<String, Value<'a>>,
+    stmts: &[Stmt<'a>],
+    slots: &mut Vec<Value<'a>>,
+    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+    public_items: &mut HashMap<String, Value<'a>>,
 ) -> Option<Value<'a>> {
-for stmt in stmts {
-match stmt {
-Stmt::AddScaledVar {
-target_slot,
-var_slot,
-scale,
-} => {
-if let Some(Value::Number(v)) = slots.get(*var_slot) {
-let addend = *v * *scale;
-if let Some(Value::Number(t)) = slots.get_mut(*target_slot) {
-*t += addend;
-}
-}
-}
-Stmt::IfLtPushVar {
-var_slot,
-limit,
-arr_slot,
-} => {
-if let Some(Value::Number(v)) = slots.get(*var_slot) {
-let val = *v;
-if val < *limit {
-if let Some(Value::Array(items)) = slots.get_mut(*arr_slot) {
-items.push(Value::Number(val));
-}
-}
-}
-}
-Stmt::Let {
-slot,
-name,
-is_public,
-expr,
-} => {
-let val = eval_expr(expr, slots, functions, public_items);
-if *is_public {
-public_items.insert((*name).to_string(), val.clone());
-}
-if *slot >= slots.len() {
-slots.resize(*slot + 1, Value::Undefined);
-}
-slots[*slot] = val;
-}
-Stmt::Assign { slot, expr } => {
-if let Some(n) = eval_num(expr, slots, functions, public_items) {
-if let Some(Value::Number(existing)) = slots.get_mut(*slot) {
-*existing = n;
-continue;
-}
-}
-let val = eval_expr(expr, slots, functions, public_items);
-if *slot >= slots.len() {
-slots.resize(*slot + 1, Value::Undefined);
-}
-slots[*slot] = val;
-}
-Stmt::CompoundAssign { slot, op, expr } => {
-if let Some(rn) = eval_num(expr, slots, functions, public_items) {
-if let Some(Value::Number(ln)) = slots.get_mut(*slot) {
-match op {
-BinOp::Add => *ln += rn,
-BinOp::Sub => *ln -= rn,
-BinOp::Mul => *ln *= rn,
-BinOp::Div => *ln /= rn,
-_ => {}
-}
-continue;
-}
-}
-let rhs = eval_expr(expr, slots, functions, public_items);
-if let Some(current) = slots.get_mut(*slot) {
-if let (Some(ln), Some(rn)) = (current.as_number(), rhs.as_number()) {
-let next = match op {
-BinOp::Add => ln + rn,
-BinOp::Sub => ln - rn,
-BinOp::Mul => ln * rn,
-BinOp::Div => ln / rn,
-_ => ln,
-};
-*current = Value::Number(next);
-} else if *op == BinOp::Add {
-let combined = format!("{}{}", current, rhs);
-*current = Value::Text(Cow::Owned(combined));
-}
-}
-}
-Stmt::IncDec { slot, delta } => {
-if let Some(Value::Number(n)) = slots.get_mut(*slot) {
-*n += *delta;
-}
-}
-Stmt::PropAssign {
-obj_slot,
-key,
-expr,
-} => {
-let val = eval_expr(expr, slots, functions, public_items);
-if let Some(Value::Object(map)) = slots.get_mut(*obj_slot) {
-map.insert((*key).to_string(), val);
-}
-}
-Stmt::IndexAssign {
-obj_slot,
-index,
-expr,
-} => {
-let idx_val = eval_expr(index, slots, functions, public_items);
-let new_val = eval_expr(expr, slots, functions, public_items);
-if let Some(target) = slots.get_mut(*obj_slot) {
-match target {
-Value::Array(items) => {
-if let Some(n) = idx_val.as_number() {
-if n >= 0.0 && (n as usize) < items.len() {
-items[n as usize] = new_val;
-}
-}
-}
-Value::Object(map) => {
-map.insert(idx_val.to_string(), new_val);
-}
-_ => {}
-}
-}
-}
-Stmt::ArrayPush { arr_slot, expr } => {
-let val = eval_expr(expr, slots, functions, public_items);
-if let Some(Value::Array(items)) = slots.get_mut(*arr_slot) {
-items.push(val);
-}
-}
-Stmt::Print(args) => {
-for (i, arg) in args.iter().enumerate() {
-if i > 0 {
-print!(" ");
-}
-let val = eval_expr(arg, slots, functions, public_items);
-print!("{}", val);
-}
-println!();
-}
-Stmt::ImportStmt(spec_expr) => {
-let spec = eval_expr(spec_expr, slots, functions, public_items).to_string();
-if load_external_driver(&spec).is_none() {
-run_module(&spec);
-}
-}
-Stmt::Return(expr) => {
-return Some(eval_expr(expr, slots, functions, public_items));
-}
-Stmt::ExprStmt(expr) => {
-eval_expr(expr, slots, functions, public_items);
-}
-Stmt::If {
-branches,
-else_branch,
-} => {
-let mut matched = false;
-for (cond, body) in branches {
-if eval_cond(cond, slots, functions, public_items) {
-matched = true;
-if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
-return Some(ret);
-}
-break;
-}
-}
-if !matched {
-if let Some(body) = else_branch {
-if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
-return Some(ret);
-}
-}
-}
-}
-Stmt::While { cond, body } => {
-while eval_cond(cond, slots, functions, public_items) {
-if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
-return Some(ret);
-}
-}
-}
-Stmt::ForRange {
-slot,
-start,
-end,
-inclusive,
-body,
-} => {
-let mut cur = eval_num(start, slots, functions, public_items).unwrap_or(0.0);
-let limit = eval_num(end, slots, functions, public_items).unwrap_or(0.0);
-if *slot >= slots.len() {
-slots.resize(*slot + 1, Value::Undefined);
-}
-slots[*slot] = Value::Number(cur);
-while if *inclusive { cur <= limit } else { cur < limit } {
-if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
-return Some(ret);
-}
-cur += 1.0;
-slots[*slot] = Value::Number(cur);
-}
-}
-Stmt::For {
-init,
-cond,
-step,
-body,
-} => {
-if let Some(init_stmt) = init {
-if let Some(ret) =
-exec_stmts(std::slice::from_ref(init_stmt), slots, functions, public_items)
-{
-return Some(ret);
-}
-}
-while eval_cond(cond, slots, functions, public_items) {
-if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
-return Some(ret);
-}
-if let Some(step_stmt) = step {
-if let Some(ret) = exec_stmts(
-std::slice::from_ref(step_stmt),
-slots,
-functions,
-public_items,
-) {
-return Some(ret);
-}
-}
-}
-}
-Stmt::FuncDecl {
-name,
-is_public,
-param_slots,
-body,
-} => {
-let def = FunctionDef {
-param_slots: param_slots.clone(),
-body: body.clone(),
-};
-if *is_public {
-public_items.insert((*name).to_string(), Value::Func(def.clone()));
-}
-functions.insert(*name, def);
-}
-}
-}
-None
-}
+    for stmt in stmts {
+        match stmt {
+            Stmt::AddScaledVar {
+                target_slot,
+                var_slot,
+                scale,
+            } => {
+                if let Some(Value::Number(v)) = slots.get(*var_slot) {
+                    let addend = *v * *scale;
+                    if let Some(Value::Number(t)) = slots.get_mut(*target_slot) {
+                        *t += addend;
+                    }
+                }
+            }
+            Stmt::IfLtPushVar {
+                var_slot,
+                limit,
+                arr_slot,
+            } => {
+                if let Some(Value::Number(v)) = slots.get(*var_slot) {
+                    let val = *v;
+                    if val < *limit {
+                        if let Some(Value::Array(items)) = slots.get_mut(*arr_slot) {
+                            items.push(Value::Number(val));
+                        }
+                    }
+                }
+            }
+            Stmt::Let {
+                slot,
+                name,
+                is_public,
+                expr,
+            } => {
+                let val = eval_expr(expr, slots, functions, public_items);
+                if *is_public {
+                    public_items.insert((*name).to_string(), val.clone());
+                }
+                if *slot >= slots.len() {
+                    slots.resize(*slot + 1, Value::Undefined);
+                }
+                slots[*slot] = val;
+            }
+            Stmt::Assign { slot, expr } => {
+                if let Some(n) = eval_num(expr, slots, functions, public_items) {
+                    if let Some(Value::Number(existing)) = slots.get_mut(*slot) {
+                        *existing = n;
+                        continue;
+                    }
+                }
+                let val = eval_expr(expr, slots, functions, public_items);
+                if *slot >= slots.len() {
+                    slots.resize(*slot + 1, Value::Undefined);
+                }
+                slots[*slot] = val;
+            }
+            Stmt::CompoundAssign { slot, op, expr } => {
+                if let Some(rn) = eval_num(expr, slots, functions, public_items) {
+                    if let Some(Value::Number(ln)) = slots.get_mut(*slot) {
+                        match op {
+                            BinOp::Add => *ln += rn,
+                            BinOp::Sub => *ln -= rn,
+                            BinOp::Mul => *ln *= rn,
+                            BinOp::Div => *ln /= rn,
+                            _ => {}
+                        }
+                        continue;
+                    }
+                }
+                let rhs = eval_expr(expr, slots, functions, public_items);
+                if let Some(current) = slots.get_mut(*slot) {
+                    if let (Some(ln), Some(rn)) = (current.as_number(), rhs.as_number()) {
+                        let next = match op {
+                            BinOp::Add => ln + rn,
+                            BinOp::Sub => ln - rn,
+                            BinOp::Mul => ln * rn,
+                            BinOp::Div => ln / rn,
+                            _ => ln,
+                        };
+                        *current = Value::Number(next);
+                    } else if *op == BinOp::Add {
+                        let combined = format!("{}{}", current, rhs);
+                        *current = Value::Text(Cow::Owned(combined));
+                    }
+                }
+            }
+            Stmt::IncDec { slot, delta } => {
+                if let Some(Value::Number(n)) = slots.get_mut(*slot) {
+                    *n += *delta;
+                }
+            }
+            Stmt::PropAssign {
+                obj_slot,
+                key,
+                expr,
+            } => {
+                let val = eval_expr(expr, slots, functions, public_items);
+                if let Some(Value::Object(map)) = slots.get_mut(*obj_slot) {
+                    map.insert((*key).to_string(), val);
+                }
+            }
+            Stmt::IndexAssign {
+                obj_slot,
+                index,
+                expr,
+            } => {
+                let idx_val = eval_expr(index, slots, functions, public_items);
+                let new_val = eval_expr(expr, slots, functions, public_items);
+                if let Some(target) = slots.get_mut(*obj_slot) {
+                    match target {
+                        Value::Array(items) => {
+                            if let Some(n) = idx_val.as_number() {
+                                if n >= 0.0 && (n as usize) < items.len() {
+                                    items[n as usize] = new_val;
+                                }
+                            }
+                        }
+                        Value::Object(map) => {
+                            map.insert(idx_val.to_string(), new_val);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Stmt::ArrayPush { arr_slot, expr } => {
+                let val = eval_expr(expr, slots, functions, public_items);
+                if let Some(Value::Array(items)) = slots.get_mut(*arr_slot) {
+                    items.push(val);
+                }
+            }
+            Stmt::Print(args) => {
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        print!(" ");
+                    }
+                    let val = eval_expr(arg, slots, functions, public_items);
+                    print!("{}", val);
+                }
+                println!();
+            }
+            Stmt::ImportStmt(spec_expr) => {
+                let spec = eval_expr(spec_expr, slots, functions, public_items).to_string();
+                if load_external_driver(&spec).is_none() {
+                    run_module(&spec);
+                }
+            }
+            Stmt::Return(expr) => {
+                return Some(eval_expr(expr, slots, functions, public_items));
+            }
+            Stmt::ExprStmt(expr) => {
+                eval_expr(expr, slots, functions, public_items);
+            }
+            Stmt::If {
+                branches,
+                else_branch,
+            } => {
+                let mut matched = false;
+                for (cond, body) in branches {
+                    if eval_cond(cond, slots, functions, public_items) {
+                        matched = true;
+                        if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
+                            return Some(ret);
+                        }
+                        break;
+                    }
+                }
+                if !matched {
+                    if let Some(body) = else_branch {
+                        if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
+                            return Some(ret);
+                        }
+                    }
+                }
+            }
+            Stmt::While { cond, body } => {
+                while eval_cond(cond, slots, functions, public_items) {
+                    if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
+                        return Some(ret);
+                    }
+                }
+            }
+            Stmt::ForRange {
+                slot,
+                start,
+                end,
+                inclusive,
+                body,
+            } => {
+                let mut cur = eval_num(start, slots, functions, public_items).unwrap_or(0.0);
+                let limit = eval_num(end, slots, functions, public_items).unwrap_or(0.0);
+                if *slot >= slots.len() {
+                    slots.resize(*slot + 1, Value::Undefined);
+                }
+                slots[*slot] = Value::Number(cur);
+                while if *inclusive { cur <= limit } else { cur < limit } {
+                    if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
+                        return Some(ret);
+                    }
+                    cur += 1.0;
+                    slots[*slot] = Value::Number(cur);
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(init_stmt) = init {
+                    if let Some(ret) =
+                        exec_stmts(std::slice::from_ref(init_stmt), slots, functions, public_items)
+                    {
+                        return Some(ret);
+                    }
+                }
+                while eval_cond(cond, slots, functions, public_items) {
+                    if let Some(ret) = exec_stmts(body, slots, functions, public_items) {
+                        return Some(ret);
+                    }
+                    if let Some(step_stmt) = step {
+                        if let Some(ret) = exec_stmts(
+                            std::slice::from_ref(step_stmt),
+                            slots,
+                            functions,
+                            public_items,
+                        ) {
+                            return Some(ret);
+                        }
+                    }
+                }
+            }
+            Stmt::FuncDecl {
+                name,
+                is_public,
+                param_slots,
+                body,
+            } => {
+                let def = FunctionDef {
+                    param_slots: param_slots.clone(),
+                    body: body.clone(),
+                };
+                if *is_public {
+                    public_items.insert((*name).to_string(), Value::Func(def.clone()));
+                }
+                functions.insert(*name, def);
+            }
+        }
+    }
+    None
+}
+
 pub fn execute_program<'a>(
-program: &CompiledProgram<'a>,
-slots: &mut Vec<Value<'a>>,
-functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+    program: &CompiledProgram<'a>,
+    slots: &mut Vec<Value<'a>>,
+    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
 ) -> Option<Value<'a>> {
-if slots.len() < program.num_slots {
-slots.resize(program.num_slots, Value::Undefined);
+    if slots.len() < program.num_slots {
+        slots.resize(program.num_slots, Value::Undefined);
+    }
+    let mut public_items: HashMap<String, Value<'a>> = HashMap::new();
+    exec_stmts(&program.stmts, slots, functions, &mut public_items)
 }
-let mut public_items: HashMap<String, Value<'a>> = HashMap::new();
-exec_stmts(&program.stmts, slots, functions, &mut public_items)
-}
+
 pub fn interpret<'a>(
-tokens: &'a [&'a str],
-brace_pairs: &HashMap<usize, usize>,
-variables: &mut HashMap<&'a str, Value<'a>>,
-functions: &mut HashMap<&'a str, FunctionDef<'a>>,
+    tokens: &'a [&'a str],
+    brace_pairs: &HashMap<usize, usize>,
+    variables: &mut HashMap<&'a str, Value<'a>>,
+    functions: &mut HashMap<&'a str, FunctionDef<'a>>,
 ) -> Option<Value<'a>> {
-let mut compiler = AstCompiler::new();
-for (&k, _) in variables.iter() {
-compiler.get_or_alloc_slot(k);
-}
-let program = compiler.compile(tokens, brace_pairs);
-let mut slots: Vec<Value<'a>> = vec![Value::Undefined; program.num_slots];
-for (idx, &name) in program.slot_names.iter().enumerate() {
-if let Some(val) = variables.remove(name) {
-slots[idx] = val;
-}
-}
-let ret = execute_program(&program, &mut slots, functions);
-for (idx, &name) in program.slot_names.iter().enumerate() {
-if !matches!(slots[idx], Value::Undefined) {
-variables.insert(name, slots[idx].clone());
-}
-}
-ret
+    let mut compiler = AstCompiler::new();
+    for (&k, _) in variables.iter() {
+        compiler.get_or_alloc_slot(k);
+    }
+    let program = compiler.compile(tokens, brace_pairs);
+    let mut slots: Vec<Value<'a>> = vec![Value::Undefined; program.num_slots];
+    for (idx, &name) in program.slot_names.iter().enumerate() {
+        if let Some(val) = variables.remove(name) {
+            slots[idx] = val;
+        }
+    }
+    let ret = execute_program(&program, &mut slots, functions);
+    for (idx, &name) in program.slot_names.iter().enumerate() {
+        if !matches!(slots[idx], Value::Undefined) {
+            variables.insert(name, slots[idx].clone());
+        }
+    }
+    ret
 }
