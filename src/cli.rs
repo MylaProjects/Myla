@@ -145,17 +145,21 @@ fn run_repl(show_tokens: bool) {
         }
 
         let static_source: &'static str = Box::leak(cleaned.into_boxed_str());
-        let tokens: &'static [&'static str] =
-            Box::leak(parser::tokenize(static_source).into_boxed_slice());
+        let (tok_vec, tok_lines) = parser::tokenize_with_lines(static_source);
+        let tokens: &'static [&'static str] = Box::leak(tok_vec.into_boxed_slice());
 
         if show_tokens {
             println!("Tokens: {:?}", tokens);
         }
 
-        let brace_pairs = match parser::find_matched_braces(tokens) {
+        let brace_pairs = match parser::find_matched_braces_detailed(
+            tokens,
+            &tok_lines,
+            Some(static_source),
+        ) {
             Ok(pairs) => pairs,
             Err(e) => {
-                eprintln!("Syntax error: {}", e);
+                eprintln!("{}", e);
                 continue;
             }
         };
@@ -184,16 +188,20 @@ pub fn run() {
     };
 
     let contents = parser::strip_comments(&raw_contents);
-    let tokens = parser::tokenize(&contents);
+    let (tokens, token_lines) = parser::tokenize_with_lines(&contents);
 
     if config.show_tokens {
         println!("Tokens: {:?}", tokens);
     }
 
-    let brace_pairs = match parser::find_matched_braces(&tokens) {
+    let brace_pairs = match parser::find_matched_braces_detailed(
+        &tokens,
+        &token_lines,
+        Some(&raw_contents),
+    ) {
         Ok(pairs) => pairs,
         Err(e) => {
-            eprintln!("Syntax error in '{}': {}", path, e);
+            eprintln!("In '{}': {}", path, e);
             process::exit(1);
         }
     };
