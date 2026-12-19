@@ -11,4 +11,5 @@ for (let i = 0; i < 100000; i++) {
 }
 
 const elapsed = sys.now() - start;
-print("Myla sum:", sum, "len:", arr.length, "internal_sec:", elapsed);
+elapsed = "ww"
+print("Myla sum:", sum, "len:", arr.length, "internal_sec:", elapsed

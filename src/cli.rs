@@ -57,21 +57,21 @@ pub fn parse_args() -> CliConfig {
             }
             "-t" | "--tokens" => {
                 println!(" 
-                    █   █ █   █ █      ███  
-                    ██ ██  █ █  █     █   █ 
-                    █ █ █   █   █     █████ 
-                    █   █   █   █     █   █ 
-                    █   █   █   █████ █   █ 
+ █   █ █   █ █      ███  
+ ██ ██  █ █  █     █   █ 
+ █ █ █   █   █     █████ 
+ █   █   █   █     █   █ 
+ █   █   █   █████ █   █ 
                     ");
                 show_tokens = true;
             }
             other if other.starts_with('-') => {
                 println!(" 
-                    █   █ █   █ █      ███  
-                    ██ ██  █ █  █     █   █ 
-                    █ █ █   █   █     █████ 
-                    █   █   █   █     █   █ 
-                    █   █   █   █████ █   █ 
+ █   █ █   █ █      ███  
+ ██ ██  █ █  █     █   █ 
+ █ █ █   █   █     █████ 
+ █   █   █   █     █   █ 
+ █   █   █   █████ █   █ 
                     ");
                 eprintln!("Error: Unknown option '{}'\n", other);
                 print_help();
@@ -91,11 +91,11 @@ pub fn parse_args() -> CliConfig {
 
 fn run_repl(show_tokens: bool) {
     println!(" 
-                    █   █ █   █ █      ███  
-                    ██ ██  █ █  █     █   █ 
-                    █ █ █   █   █     █████ 
-                    █   █   █   █     █   █ 
-                    █   █   █   █████ █   █ 
+ █   █ █   █ █      ███  
+ ██ ██  █ █  █     █   █ 
+ █ █ █   █   █     █████ 
+ █   █   █   █     █   █ 
+ █   █   █   █████ █   █ 
          ");
     println!("Myla v0.3.0 Interactive REPL");
     println!("Type Myla code, or .help / .vars / .clear / .exit");
@@ -135,11 +135,11 @@ fn run_repl(show_tokens: bool) {
                 ".exit" | "exit" | "quit" => break,
                 ".help" => {
                     println!(" 
-                    █   █ █   █ █      ███  
-                    ██ ██  █ █  █     █   █ 
-                    █ █ █   █   █     █████ 
-                    █   █   █   █     █   █ 
-                    █   █   █   █████ █   █ 
+ █   █ █   █ █      ███  
+ ██ ██  █ █  █     █   █ 
+ █ █ █   █   █     █████ 
+ █   █   █   █     █   █ 
+ █   █   █   █████ █   █ 
                     ");
                     println!("REPL Commands:");
                     println!("  .vars     Show all defined variables");

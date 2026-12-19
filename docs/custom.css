@@ -1,0 +1,76 @@
+#mdbook-theme-toggle,
+#mdbook-theme-list,
+#theme-toggle,
+#theme-list {
+    display: none !important;
+}
+
+.sidebar-scrollbox::before {
+    content: "";
+    display: block;
+    width: 140px;
+    height: 140px;
+    margin: 20px auto 10px auto;
+    background-image: url("logo.svg");
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+/* Replace the top header title text with your logo */
+.menu-title {
+    font-size: 0 !important;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.menu-title::before {
+    content: "";
+    display: inline-block;
+    width: 120px;  /* adjust to fit your logo's aspect ratio */
+    height: 32px;  /* fits cleanly inside the top bar */
+    background-image: url("logo.svg");
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+/* Change primary text color in the Coal theme */
+.coal {
+    --links: #1d4ed8;
+    --sidebar-active: #1d4ed8;
+    --fg: #f9fafb;
+}
+
+/* Optional: headings only */
+.content h1,
+.content h2,
+.content h3 {
+    color: #1d4ed8;
+}
+/* Headings */
+.content h1,
+.content h2,
+.content h3 {
+    color: #1d4ed8;
+}
+
+/* Code block syntax highlighting */
+.hljs-keyword,
+.hljs-built_in,
+.hljs-type {
+    color: #1d4ed8 !important; /* Blue: keywords */
+}
+
+.hljs-variable,
+.hljs-attr,
+.hljs-property,
+.hljs-params {
+    color: #60a5fa !important; /* Light blue: variable names */
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-function .hljs-title {
+    color: #facc15 !important; /* Yellow: function names */
+}
+
